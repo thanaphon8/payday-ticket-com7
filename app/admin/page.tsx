@@ -1181,6 +1181,7 @@ export default function AdminPage() {
               <p className="mt-2 text-xs text-[#4d6652] sm:text-sm">
                 เข้าซุ้ม {p.booth} · Lucky Draw {p.lucky}
               </p>
+              <p className="mt-1 text-xs text-[#6b7f6f] sm:text-sm">สร้างออเดอร์ {fmtSec(p.createdAt)}</p>
               <p className="mt-1 text-xs text-[#6b7f6f] sm:text-sm">
                 ส่งสลิป {fmt(p.slipAt)}
                 {p.slip && ` · ${BANKS[p.slip.sendingBank] ?? `ธนาคาร ${p.slip.sendingBank}`}`}
