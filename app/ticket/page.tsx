@@ -20,7 +20,18 @@ type ScanResult = {
 };
 type HistoryRow = { code: string; result: ResultKind; name?: string; at: string };
 
+type BarcodeDetectorLike = { detect: (src: CanvasImageSource) => Promise<{ rawValue: string }[]> };
+type BarcodeDetectorCtor = {
+  new (opts?: { formats?: string[] }): BarcodeDetectorLike;
+  getSupportedFormats?: () => Promise<string[]>;
+};
+type TrackCaps = { torch?: boolean; zoom?: { min: number; max: number; step?: number }; focusMode?: string[] };
+
 const COOLDOWN_MS = 4000; // รหัสเดิมยิงซ้ำภายในกี่ ms ให้ข้าม (กันกล้องอ่านซ้ำรัว ๆ)
+const CONFIRM_READS = 2; // กล้องต้องอ่านรหัสเดิมกี่ครั้งติดกันก่อนส่งเซิร์ฟเวอร์ (กันอ่านผิด)
+const CONFIRM_WINDOW_MS = 1500; // ช่วงเวลาที่นับว่า "อ่านติดกัน"
+const SCAN_INTERVAL_MS = 90; // ความถี่อ่านบาร์โค้ดของ BarcodeDetector
+const CODE_RE = /^PD-B[TP]-[A-Z0-9]{4,16}$/; // รูปแบบรหัสตั๋ว (ใช้กรองเฉพาะการสแกนด้วยกล้อง)
 
 const META: Record<ResultKind, { title: string; sub: string; bg: string }> = {
   ok: { title: "ผ่าน", sub: "ตัดตั๋วแล้ว", bg: "bg-green-600" },
@@ -71,16 +82,23 @@ export default function TicketScanPage() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [camOn, setCamOn] = useState(true); // ปุ่มเปิด/ปิดกล้อง
+  const [camKey, setCamKey] = useState(0); // เพิ่มค่าเพื่อรีสตาร์ทกล้อง (กล้องหลุด/กลับมาจากพื้นหลัง)
   const [camErr, setCamErr] = useState("");
+  const [torchOk, setTorchOk] = useState(false);
+  const [torch, setTorch] = useState(false);
+  const [zoomCap, setZoomCap] = useState<{ min: number; max: number; step: number } | null>(null);
+  const [zoom, setZoom] = useState(1);
   const [manual, setManual] = useState("");
   const [history, setHistory] = useState<HistoryRow[]>([]);
   const [okCount, setOkCount] = useState(0);
   const [okAmount, setOkAmount] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  const trackRef = useRef<MediaStreamTrack | null>(null);
   const busyRef = useRef(false);
   const resultRef = useRef<ScanResult | null>(null);
   const lastRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
+  const pendRef = useRef<{ code: string; count: number; at: number }>({ code: "", count: 0, at: 0 });
   const scanRef = useRef<(raw: string) => void>(() => {});
 
   // เช็กว่าล็อกอินซุ้มอยู่แล้วหรือยัง (cookie 12 ชั่วโมง)
@@ -102,6 +120,7 @@ export default function TicketScanPage() {
   // กดยืนยัน/สแกนต่อ: ปิดหน้าผล แล้วยิงตั๋วใบต่อไปได้
   const dismiss = useCallback(() => {
     lastRef.current.at = Date.now(); // เริ่มนับ cooldown ใหม่จากตอนปิด
+    pendRef.current = { code: "", count: 0, at: 0 };
     showResult(null);
   }, [showResult]);
 
@@ -162,13 +181,38 @@ export default function TicketScanPage() {
   );
   scanRef.current = submit;
 
+  // ค่าที่กล้องอ่านได้: กรองรูปแบบรหัส + ต้องอ่านได้ค่าเดิมติดกัน CONFIRM_READS ครั้งก่อนส่ง
+  const onCamRead = useCallback((raw: string) => {
+    const code = raw.trim().toUpperCase();
+    if (!CODE_RE.test(code)) return;
+    const now = Date.now();
+    const p = pendRef.current;
+    if (p.code === code && now - p.at < CONFIRM_WINDOW_MS) {
+      p.count += 1;
+      p.at = now;
+    } else {
+      pendRef.current = { code, count: 1, at: now };
+    }
+    if (pendRef.current.count >= CONFIRM_READS) {
+      pendRef.current = { code: "", count: 0, at: 0 };
+      scanRef.current(code);
+    }
+  }, []);
+
   // เปิดกล้องหลังล็อกอิน (และเมื่อกดปุ่มเปิดกล้อง): อ่านเฉพาะ Code128
+  // ใช้ BarcodeDetector ของเบราว์เซอร์ก่อน (เร็วกว่า) ถ้าไม่รองรับใช้ zxing แทน
   // ปิดกล้อง = หยุดสตรีมและปล่อยกล้องคืนเครื่องจริง ๆ
   useEffect(() => {
     if (gate !== "ok" || !camOn) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let controls: { stop: () => void } | null = null;
+    let stream: MediaStream | null = null;
     setCamErr("");
+    setTorch(false);
+    setTorchOk(false);
+    setZoomCap(null);
+    pendRef.current = { code: "", count: 0, at: 0 };
 
     (async () => {
       try {
@@ -176,27 +220,87 @@ export default function TicketScanPage() {
           setCamErr("เปิดกล้องไม่ได้ ต้องเปิดเว็บผ่าน HTTPS (หรือ localhost) และใช้เบราว์เซอร์ที่รองรับกล้อง");
           return;
         }
-        const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] = await Promise.all([
-          import("@zxing/browser"),
-          import("@zxing/library"),
-        ]);
-        const hints = new Map<import("@zxing/library").DecodeHintType, unknown>();
-        hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.CODE_128]);
-        hints.set(DecodeHintType.TRY_HARDER, true);
-
-        const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 80 });
-        const video = videoRef.current;
-        if (!video || cancelled) return;
-        const c = await reader.decodeFromConstraints(
-          { audio: false, video: { facingMode: { ideal: "environment" } } },
-          video,
-          (res) => {
-            if (res) scanRef.current(res.getText());
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30 },
           },
-        );
-        if (cancelled) c.stop();
-        else controls = c;
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const video = videoRef.current;
+        if (!video) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        const track = stream.getVideoTracks()[0];
+        trackRef.current = track;
+        track.addEventListener("ended", () => {
+          if (!cancelled) setCamKey((k) => k + 1); // กล้องหลุด ให้เปิดใหม่
+        });
+        const caps = (track.getCapabilities?.() ?? {}) as TrackCaps;
+        if (caps.focusMode?.includes("continuous")) {
+          track.applyConstraints({ advanced: [{ focusMode: "continuous" } as unknown as MediaTrackConstraintSet] }).catch(() => {});
+        }
+        setTorchOk(!!caps.torch);
+        if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+          setZoomCap({ min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step || 0.1 });
+          setZoom(caps.zoom.min);
+        }
+
+        const BD = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
+        let detector: BarcodeDetectorLike | null = null;
+        if (BD) {
+          try {
+            const formats = await BD.getSupportedFormats?.();
+            if (!formats || formats.includes("code_128")) detector = new BD({ formats: ["code_128"] });
+          } catch {
+            detector = null;
+          }
+        }
+        if (cancelled) return;
+
+        if (detector) {
+          const d = detector;
+          video.srcObject = stream;
+          await video.play().catch(() => {});
+          const loop = async () => {
+            if (cancelled) return;
+            if (!document.hidden && video.readyState >= 2) {
+              try {
+                const found = await d.detect(video);
+                if (!cancelled && found[0]) onCamRead(found[0].rawValue);
+              } catch {
+                /* เฟรมนี้อ่านไม่ได้ ข้ามไปเฟรมถัดไป */
+              }
+            }
+            if (!cancelled) timer = setTimeout(loop, SCAN_INTERVAL_MS);
+          };
+          loop();
+        } else {
+          const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] = await Promise.all([
+            import("@zxing/browser"),
+            import("@zxing/library"),
+          ]);
+          const hints = new Map<import("@zxing/library").DecodeHintType, unknown>();
+          hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.CODE_128]);
+          hints.set(DecodeHintType.TRY_HARDER, true);
+          const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 80 });
+          if (cancelled) return;
+          const c = await reader.decodeFromStream(stream, video, (res) => {
+            if (res) onCamRead(res.getText());
+          });
+          if (cancelled) c.stop();
+          else controls = c;
+        }
       } catch (e) {
+        stream?.getTracks().forEach((t) => t.stop());
         if (cancelled) return;
         const name = e instanceof Error ? e.name : "";
         setCamErr(
@@ -209,11 +313,59 @@ export default function TicketScanPage() {
 
     return () => {
       cancelled = true;
+      if (timer) clearTimeout(timer);
       controls?.stop();
+      stream?.getTracks().forEach((t) => t.stop());
+      trackRef.current = null;
       const v = videoRef.current;
       if (v) v.srcObject = null;
     };
+  }, [gate, camOn, camKey, onCamRead]);
+
+  // กันหน้าจอดับระหว่างสแกน + เปิดกล้องใหม่ถ้ากลับมาจากพื้นหลังแล้วกล้องหลุด
+  useEffect(() => {
+    if (gate !== "ok" || !camOn) return;
+    type WL = { release: () => Promise<void> };
+    const nav = navigator as unknown as { wakeLock?: { request: (t: "screen") => Promise<WL> } };
+    let lock: WL | null = null;
+    let off = false;
+    const getLock = async () => {
+      try {
+        const l = (await nav.wakeLock?.request("screen")) ?? null;
+        if (off) l?.release().catch(() => {});
+        else lock = l;
+      } catch {
+        /* ไม่รองรับหรือไม่อนุญาต ข้ามได้ */
+      }
+    };
+    getLock();
+    const onVis = () => {
+      if (document.visibilityState !== "visible") return;
+      getLock();
+      const t = trackRef.current;
+      if (t && t.readyState !== "live") setCamKey((k) => k + 1);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      off = true;
+      document.removeEventListener("visibilitychange", onVis);
+      lock?.release().catch(() => {});
+    };
   }, [gate, camOn]);
+
+  // ไฟฉาย
+  useEffect(() => {
+    const t = trackRef.current;
+    if (!t || !torchOk) return;
+    t.applyConstraints({ advanced: [{ torch } as unknown as MediaTrackConstraintSet] }).catch(() => {});
+  }, [torch, torchOk]);
+
+  // ซูม
+  useEffect(() => {
+    const t = trackRef.current;
+    if (!t || !zoomCap) return;
+    t.applyConstraints({ advanced: [{ zoom } as unknown as MediaTrackConstraintSet] }).catch(() => {});
+  }, [zoom, zoomCap]);
 
   async function unlock(e: FormEvent) {
     e.preventDefault();
@@ -374,6 +526,35 @@ export default function TicketScanPage() {
             {camOn ? "ปิดกล้อง" : "เปิดกล้อง"}
           </button>
         </div>
+
+        {camOn && (torchOk || zoomCap) && (
+          <div className="mt-3 flex items-center gap-3">
+            {torchOk && (
+              <button
+                type="button"
+                onClick={() => setTorch((v) => !v)}
+                aria-pressed={torch}
+                className={`min-h-11 shrink-0 rounded-full px-5 py-2.5 text-sm font-bold ${
+                  torch ? "bg-white text-black" : "border border-white/40 text-white"
+                }`}
+              >
+                {torch ? "ปิดไฟ" : "เปิดไฟ"}
+              </button>
+            )}
+            {zoomCap && (
+              <input
+                type="range"
+                min={zoomCap.min}
+                max={zoomCap.max}
+                step={zoomCap.step}
+                value={zoom}
+                onChange={(e) => setZoom(Number(e.target.value))}
+                aria-label="ซูมกล้อง"
+                className="h-11 min-w-0 flex-1 accent-[#e50914]"
+              />
+            )}
+          </div>
+        )}
 
         {note && (
           <p role="alert" className="mt-3 text-center text-sm font-medium text-red-500">
