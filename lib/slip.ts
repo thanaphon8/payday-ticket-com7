@@ -39,13 +39,16 @@ export function parseSlipPayload(raw: string): SlipInfo | null {
 /* ---------- อ่าน QR จากรูป ----------
    รองรับทั้งสลีปแคปหน้าจอ และสลีปที่ถ่ายรูปหน้าจอมือถืออีกเครื่อง (QR เล็ก เอียง มีลายเส้นจากหน้าจอ)
    สลีปธีมการ์ตูน/ลวดลายก็ใช้วิธีเดียวกัน
-   ขั้นตอน: ตัดเฉพาะบริเวณที่มักมี QR (มุมขวาล่างก่อน) → ย่อ/ขยายหลายขนาด → แปลงภาพหลายแบบ (เทา / ลดลาย / threshold / แยกช่องสี)
-   เจอเมื่อไหร่หยุดทันที ถ้าไม่เจอเลยค่อยคืน null */
+   ขั้นตอน: ตัดเฉพาะบริเวณที่มักมี QR → ย่อ/ขยาย → เติมขอบขาว (quiet zone) → แปลงภาพหลายแบบ
+   เร็วขึ้น: เตรียมภาพของแต่ละบริเวณครั้งเดียว แล้วลองแปลงหลายแบบจากภาพนั้น
+   ทำเป็นรอบ: รอบแรกใช้วิธีเร็ว ๆ ครอบคลุมทุกบริเวณก่อน (ไม่ติดอยู่กับบริเวณแรก ๆ จนหมดเวลา)
+   รอบถัดไปค่อยใช้วิธีหนักขึ้น เจอเมื่อไหร่หยุดทันที ถ้าไม่เจอเลยค่อยคืน null */
 
 type Sharp = ReturnType<typeof sharp>;
+type RawImg = { data: Buffer; width: number; height: number };
 
 // ภาพ → สัญญาณ RGBA ให้ jsQR (รองรับ 1/2/3/4 ช่อง)
-async function decodeImage(img: Sharp): Promise<string | null> {
+async function decodeImage(img: Sharp, invert: boolean): Promise<string | null> {
   const { data, info } = await img.raw().toBuffer({ resolveWithObject: true });
   const { width, height, channels } = info;
   const n = width * height;
@@ -65,7 +68,7 @@ async function decodeImage(img: Sharp): Promise<string | null> {
       rgba[i * 4 + 3] = 255;
     }
   }
-  const res = jsQR(rgba, width, height, { inversionAttempts: "attemptBoth" });
+  const res = jsQR(rgba, width, height, { inversionAttempts: invert ? "attemptBoth" : "dontInvert" });
   return res?.data ?? null;
 }
 
@@ -86,25 +89,56 @@ const PREPS: [string, (s: Sharp) => Sharp][] = [
   ["t190", (s) => s.greyscale().normalise().threshold(190)],
 ];
 
+// รอบการลอง: รอบเร็ว (3 วิธีแรก) → รอบหนัก (ที่เหลือ) → รอบสุดท้ายลองกลับสี (QR ขาวบนพื้นเข้ม)
+const PASSES: { preps: [string, (s: Sharp) => Sharp][]; invert: boolean }[] = [
+  { preps: PREPS.slice(0, 3), invert: false },
+  { preps: PREPS.slice(3), invert: false },
+  { preps: PREPS.slice(0, 3), invert: true },
+];
+
 // บริเวณที่ตัดมาลองอ่าน: [ซ้าย, บน, กว้าง, สูง] เป็นสัดส่วนของรูป, และความกว้างที่จะย่อ/ขยายเป็น
-// สลีปส่วนใหญ่ QR อยู่ล่างขวา/ล่างกลาง จึงลองบริเวณแคบ ๆ มุมล่างก่อน (QR ใหญ่ขึ้นในภาพที่ตัด อ่านง่ายและเร็ว)
+// สลีปส่วนใหญ่ QR อยู่ล่างขวา/ล่างกลาง/กลางภาพ จึงลองบริเวณแคบ ๆ ก่อน แล้วค่อยขยายกว้างขึ้นจนถึงทั้งรูป
 const REGIONS: { box: [number, number, number, number]; widths: number[] }[] = [
   { box: [0.5, 0.6, 0.5, 0.4], widths: [1000, 1600] },
   { box: [0.55, 0.68, 0.4, 0.26], widths: [800, 1200] },
   { box: [0.35, 0.55, 0.65, 0.45], widths: [1200, 800] },
   { box: [0, 0.55, 1, 0.45], widths: [1600, 1000] },
-  { box: [0.2, 0.45, 0.6, 0.45], widths: [1200] },
+  { box: [0.2, 0.45, 0.6, 0.45], widths: [1200, 800] },
+  { box: [0.15, 0.25, 0.7, 0.5], widths: [1200, 800] },
   { box: [0, 0.3, 1, 0.7], widths: [2000, 1200] },
   { box: [0, 0, 1, 1], widths: [1800, 1000] },
 ];
 
-const READ_TIMEOUT_MS = 28000; // กันใช้เวลานานเกิน (ฟังก์ชันมีเวลา 60 วินาที และ OCR ทำงานคู่กัน)
+const READ_TIMEOUT_MS = 35000; // กันใช้เวลานานเกิน (ฟังก์ชันมีเวลา 60 วินาที และ OCR ทำงานคู่กัน)
+
+// เตรียมภาพของบริเวณหนึ่ง: ตัด → ย่อ/ขยาย → เติมขอบขาว 4% (ให้ QR ที่ชิดขอบภาพที่ตัดมี quiet zone)
+async function prepareRegion(
+  base: RawImg,
+  box: [number, number, number, number],
+  outW: number,
+): Promise<RawImg | null> {
+  const [l, t, w, h] = box;
+  const left = Math.floor(base.width * l);
+  const top = Math.floor(base.height * t);
+  const width = Math.min(base.width - left, Math.floor(base.width * w));
+  const height = Math.min(base.height - top, Math.floor(base.height * h));
+  if (width < 50 || height < 50) return null;
+  const isFull = l === 0 && t === 0 && w === 1 && h === 1;
+
+  let img = sharp(base.data, { raw: { width: base.width, height: base.height, channels: 3 } });
+  if (!isFull) img = img.extract({ left, top, width, height });
+  if (outW !== width) img = img.resize({ width: outW, kernel: outW > width ? "lanczos3" : "mitchell" });
+  const pad = Math.round(outW * 0.04);
+  img = img.extend({ top: pad, bottom: pad, left: pad, right: pad, background: "#ffffff" });
+  const { data, info } = await img.raw().toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
 
 export async function readSlip(buf: Buffer): Promise<SlipInfo | null> {
   const deadline = Date.now() + READ_TIMEOUT_MS;
 
   // ภาพฐาน: หมุนตาม EXIF, พื้นโปร่งใสเป็นสีขาว, ไม่ขยายเกินขนาดจริง (กว้างสูงสุด 2600px)
-  let base: { data: Buffer; width: number; height: number };
+  let base: RawImg;
   try {
     const { data, info } = await sharp(buf, { failOn: "none" })
       .rotate()
@@ -118,27 +152,30 @@ export async function readSlip(buf: Buffer): Promise<SlipInfo | null> {
     return null;
   }
 
-  for (const { box, widths } of REGIONS) {
-    const [l, t, w, h] = box;
-    const left = Math.floor(base.width * l);
-    const top = Math.floor(base.height * t);
-    const width = Math.min(base.width - left, Math.floor(base.width * w));
-    const height = Math.min(base.height - top, Math.floor(base.height * h));
-    if (width < 50 || height < 50) continue;
-    const isFull = l === 0 && t === 0 && w === 1 && h === 1;
-
-    for (const outW of widths) {
-      for (const [, prep] of PREPS) {
+  for (const pass of PASSES) {
+    for (const { box, widths } of REGIONS) {
+      for (const outW of widths) {
         if (Date.now() > deadline) return null;
+        let prepared: RawImg | null = null;
         try {
-          let img = sharp(base.data, { raw: { width: base.width, height: base.height, channels: 3 } });
-          if (!isFull) img = img.extract({ left, top, width, height });
-          if (outW !== width) img = img.resize({ width: outW, kernel: outW > width ? "lanczos3" : "mitchell" });
-          const text = await decodeImage(prep(img));
-          const info = text ? parseSlipPayload(text) : null;
-          if (info) return info;
+          prepared = await prepareRegion(base, box, outW);
         } catch {
-          /* ลองแบบถัดไป */
+          prepared = null;
+        }
+        if (!prepared) continue;
+
+        for (const [, prep] of pass.preps) {
+          if (Date.now() > deadline) return null;
+          try {
+            const img = sharp(prepared.data, {
+              raw: { width: prepared.width, height: prepared.height, channels: 3 },
+            });
+            const text = await decodeImage(prep(img), pass.invert);
+            const info = text ? parseSlipPayload(text) : null;
+            if (info) return info;
+          } catch {
+            /* ลองแบบถัดไป */
+          }
         }
       }
     }

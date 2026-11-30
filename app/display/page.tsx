@@ -12,6 +12,9 @@ const JAR_FILL = 20; // ตอนตั๋วเยอะ กองจะสู�
 const TICKET_W = 13; // ความกว้างตั๋ว (% ของความกว้างโหล)
 const POLL_MS = 2000; // ดึงข้อมูลสดทุกกี่ ms
 const TOAST_MS = 3500; // ป้าย "+N ใบใหม่" แสดงกี่ ms
+const FALL_MAX = 12; // ตั๋วใหม่ที่เล่นอนิเมชันหล่นต่อรอบสูงสุดกี่ใบ (ที่เกินเข้ากองเลย กันกระตุก)
+const FALL_STAGGER = 0.08; // หน่วงตั๋วใหม่แต่ละใบห่างกันกี่วินาที
+const FX_MS = 2600; // ตั๋วเอฟเฟกต์ "+N ใบ" เล่นกี่ ms
 const CURSOR_HIDE_MS = 5000; // ไม่ขยับเมาส์กี่ ms แล้วซ่อนเมาส์
 const SHAKE_EVERY_MS = 10000; // เขย่าโหลทุกกี่ ms
 const SHAKE_DUR_MS = 1300; // เขย่าโหลนานกี่ ms
@@ -254,6 +257,7 @@ export default function DisplayPage() {
   const [pool, setPool] = useState<PoolTicket[]>([]);
   const [total, setTotal] = useState(0);
   const [toast, setToast] = useState<{ n: number; id: number } | null>(null);
+  const [drop, setDrop] = useState<{ n: number; id: number } | null>(null); // ตั๋วเอฟเฟกต์ "+N ใบ" ที่หล่นลงโหล
   const [sold, setSold] = useState<Sold | null>(null);
   const [qrFailed, setQrFailed] = useState(false);
   const [now, setNow] = useState(0); // 0 = ยังไม่ได้อ่านเวลา (อ่านเฉพาะฝั่งเบราว์เซอร์)
@@ -264,8 +268,10 @@ export default function DisplayPage() {
   const knownRef = useRef<Set<string>>(new Set()); // ตั๋วที่เคยเห็นแล้ว (ใช้หาตั๋วใหม่)
   const shakeRef = useRef(0); // เลขรอบเขย่าล่าสุด (ให้ fetchPool อ่านได้)
   const bornRef = useRef<Map<string, number>>(new Map()); // ตั๋วแต่ละใบโผล่มาตอนเขย่ารอบที่เท่าไร
+  const rankRef = useRef<Map<string, number>>(new Map()); // ลำดับของตั๋วใหม่ในรอบที่เข้ามา (ใช้หน่วงตอนหล่น / จำกัดจำนวนที่เล่นอนิเมชัน)
   const toastN = useRef(0);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dropTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((n: number) => {
     toastN.current = (toastTimer.current ? toastN.current : 0) + n;
@@ -276,6 +282,16 @@ export default function DisplayPage() {
       toastN.current = 0;
       setToast(null);
     }, TOAST_MS);
+  }, []);
+
+  // ตั๋วเอฟเฟกต์ +N ใบ หล่นลงโหล (N = จำนวนตั๋วที่เข้ามาในรอบนี้)
+  const showDrop = useCallback((n: number) => {
+    setDrop({ n, id: Date.now() });
+    if (dropTimer.current) clearTimeout(dropTimer.current);
+    dropTimer.current = setTimeout(() => {
+      dropTimer.current = null;
+      setDrop(null);
+    }, FX_MS + 100);
   }, []);
 
   const fetchPool = useCallback(async () => {
@@ -292,11 +308,13 @@ export default function DisplayPage() {
       } else {
         const fresh = codes.filter((c) => !knownRef.current.has(c));
         if (fresh.length > 0) {
-          fresh.forEach((c) => {
+          fresh.forEach((c, i) => {
             knownRef.current.add(c);
             bornRef.current.set(c, shakeRef.current);
+            rankRef.current.set(c, i);
           });
           showToast(fresh.length);
+          showDrop(fresh.length);
         }
       }
       setGate("ok");
@@ -315,7 +333,7 @@ export default function DisplayPage() {
     } catch {
       setNote("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กำลังลองใหม่...");
     }
-  }, [showToast]);
+  }, [showToast, showDrop]);
 
   useEffect(() => {
     fetchPool();
@@ -349,6 +367,7 @@ export default function DisplayPage() {
   useEffect(() => {
     return () => {
       if (toastTimer.current) clearTimeout(toastTimer.current);
+      if (dropTimer.current) clearTimeout(dropTimer.current);
     };
   }, []);
 
@@ -421,7 +440,7 @@ export default function DisplayPage() {
     setPwBusy(false);
   }
 
-  // แสดงตั๋วล่าสุด SHOW_MAX ใบ (ตั๋วที่เพิ่งเข้าโหลอยู่ท้ายรายการ)
+  // แสดงตั๋วล่าสุด SHOW_MAX ใบ (ตั๋วที่เพิ่งเข้าโหลอยู่ท้ายรายการ / ตั๋วเก่าส่วนเกินถูกซ่อนไปเอง)
   const shown = useMemo(() => pool.slice(-SHOW_MAX), [pool]);
 
   const shell = `min-h-screen overflow-x-clip bg-[#0b0a12] text-white [color-scheme:dark] ${appFont.className}`;
@@ -504,6 +523,15 @@ export default function DisplayPage() {
           0% { transform: translateY(-100cqw) rotate(calc(var(--rot) - 140deg)); opacity: 0; }
           12% { opacity: 1; }
           100% { transform: translateY(0) rotate(var(--rot)); opacity: 1; }
+        }
+        @keyframes pdFxDrop {
+          0% { transform: translateY(-110cqw) rotate(-26deg) scale(1.1); opacity: 0; }
+          12% { opacity: 1; }
+          52% { transform: translateY(0) rotate(-6deg) scale(1); opacity: 1; }
+          62% { transform: translateY(-3.5cqw) rotate(-4deg) scale(1); opacity: 1; }
+          72% { transform: translateY(0) rotate(-5deg) scale(1); opacity: 1; }
+          86% { transform: translateY(0) rotate(-5deg) scale(1); opacity: 1; }
+          100% { transform: translateY(0) rotate(-5deg) scale(1); opacity: 0; }
         }
         ${tossFrames("pdTossA")}
         ${tossFrames("pdTossB")}
@@ -748,7 +776,7 @@ export default function DisplayPage() {
         .pd-pop { animation: pdPop 0.5s cubic-bezier(0.3, 1.5, 0.5, 1) both; }
         .pd-toast { animation: pdToast 0.5s cubic-bezier(0.3, 1.5, 0.5, 1) both; }
         @media (prefers-reduced-motion: reduce) {
-          .pd-rays, .pd-ember, .pd-star, .pd-spark, .pd-float, .pd-gold-text, .pd-bulb, .pd-chev, .pd-glass-shine, .pd-podium, .pd-lid, .pd-pop, .pd-toast, .pd-shake { animation: none; }
+          .pd-rays, .pd-ember, .pd-star, .pd-spark, .pd-float, .pd-gold-text, .pd-bulb, .pd-chev, .pd-glass-shine, .pd-podium, .pd-lid, .pd-pop, .pd-toast, .pd-shake, .pd-fx { animation: none; }
         }
       `}</style>
 
@@ -851,10 +879,14 @@ export default function DisplayPage() {
               const isNew = initialRef.current ? !initialRef.current.has(t.code) : false;
               const born = bornRef.current.get(t.code) ?? shakeN;
               const tossed = shakeN > born; // เคยโดนเขย่าตั้งแต่ตั๋วใบนี้โผล่มา
-              const delay = isNew ? 0 : s.delay; // ตั๋วใหม่หล่นทันที / ตั๋วตอนเปิดหน้าหล่นเรียงตามจังหวะ
+              const rank = rankRef.current.get(t.code) ?? 0; // ลำดับในรอบที่ตั๋วเข้ามา
+              const falls = isNew && rank < FALL_MAX; // ตั๋วใหม่ที่เล่นอนิเมชันหล่น (ที่เกินเข้ากองเลย กันกระตุก)
+              const delay = isNew ? rank * FALL_STAGGER : s.delay; // ตั๋วใหม่หล่นเรียงทีละใบ / ตั๋วตอนเปิดหน้าหล่นเรียงตามจังหวะ
               const anim = tossed
                 ? `${shakeN % 2 ? "pdTossA" : "pdTossB"} ${(s.dur + 1).toFixed(2)}s linear ${s.tdelay.toFixed(2)}s both`
-                : `pdDrop ${s.dur}s cubic-bezier(.3,1.2,.5,1) ${delay}s both${isNew ? ", pdNewGlow 1.8s ease-out 0s both" : ""}`;
+                : isNew && !falls
+                  ? "none"
+                  : `pdDrop ${s.dur}s cubic-bezier(.3,1.2,.5,1) ${delay.toFixed(2)}s both${isNew ? `, pdNewGlow 1.8s ease-out ${delay.toFixed(2)}s both` : ""}`;
               return (
                 <div
                   key={t.code}
@@ -870,6 +902,7 @@ export default function DisplayPage() {
                       "--jx": `${s.jx.toFixed(2)}cqw`,
                       "--jr": `${s.jr.toFixed(1)}deg`,
                       "--lift": `${s.lift.toFixed(1)}cqw`,
+                      transform: anim === "none" ? `rotate(${s.rot}deg)` : undefined,
                       animation: anim,
                       transition: "left 0.6s ease, bottom 0.6s ease",
                     } as CSSProperties
@@ -936,6 +969,26 @@ export default function DisplayPage() {
                 <Star style={{ width: "3.6cqw", height: "3.6cqw", filter: "brightness(0.82)" }} />
               </div>
             </div>
+
+            {/* ตั๋วเอฟเฟกต์ +N ใบ หล่นลงโหลเมื่อมีคนซื้อ */}
+            {drop && (
+              <div
+                key={drop.id}
+                aria-hidden
+                className="pointer-events-none absolute"
+                style={{ left: "50%", bottom: "4%", width: "36%", marginLeft: "-18%", zIndex: 15, filter: "drop-shadow(0 0 2cqw rgba(255, 213, 74, 0.9))" }}
+              >
+                <div
+                  className="pd-ticket pd-fx relative flex flex-col items-center justify-center font-extrabold leading-none"
+                  style={{ width: "100%", aspectRatio: "56 / 36", fontSize: "2.4cqw", animation: `pdFxDrop ${FX_MS}ms cubic-bezier(.3,1.1,.5,1) both` }}
+                >
+                  <span>LUCKY DRAW</span>
+                  <span className="whitespace-nowrap text-[#ffe680]" style={{ fontSize: `${drop.n >= 100 ? 4.6 : 6}cqw`, marginTop: "0.8cqw" }}>
+                    +{drop.n.toLocaleString("th-TH")} ใบ
+                  </span>
+                </div>
+              </div>
+            )}
 
             {/* ป้าย +N ใบใหม่ เมื่อมีคนซื้อ */}
             {toast && (
