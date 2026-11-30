@@ -19,17 +19,17 @@ export type SlipOcr = {
   transferAt: string | null;
   rawText: string;
   error: string | null;
-  // true = OCR อ่านรูปได้จริง (ไม่ error และเจออย่างน้อยหนึ่งค่า ยอด/ผู้รับ/วันเวลา) ใช้ตัดสินว่าแบนได้ไหม
+  // true = OCR อ่านรูปได้จริง (ไม่ error และเจออย่างน้อยหนึ่งค่า ยอด/ผู้รับ/วันที่) ใช้ตัดสินว่าแบนได้ไหม
   readable: boolean;
 };
 export type SlipCheck = {
   amount: number | null;
   amountOk: boolean;
   receiverOk: boolean;
-  timeOk: boolean;
+  timeOk: boolean; // ตอนนี้ตรวจเฉพาะ "วันที่โอน" (ไม่ดูเวลา)
   transferAt: string | null;
   ok: boolean;
-  shouldBan?: boolean; // อ่านสลีปได้ แต่ไม่ผ่านทั้ง 3 ข้อพร้อมกัน (ยอดเงินไม่ตรง + ผู้รับไม่ตรง + วันเวลาโอนไม่ตรง)
+  shouldBan?: boolean; // อ่านสลีปได้ แต่ไม่ผ่านทั้ง 3 ข้อพร้อมกัน (ยอดเงินไม่ตรง + ผู้รับไม่ตรง + วันที่โอนไม่ตรง)
   banned?: boolean; // ระบบแบนผู้ซื้อไปแล้วจากสลีปใบนี้
   rawText?: string; // ข้อความดิบที่ OCR อ่านได้ ไว้ตรวจปัญหาช่วงทดสอบ
   error?: string | null;
@@ -50,7 +50,7 @@ export const RECEIVER_ALIASES = [
 // Biller ID ของผู้รับ (บางธนาคารแสดงเลขนี้ใต้ชื่อ) ใช้ยืนยันผู้รับอีกทาง
 export const RECEIVER_BILLER_IDS = ["010753600031508"];
 
-// เวลาโอนต้องไม่เกินกี่นาทีหลังสร้างออเดอร์ (และต้องเป็นวันเดียวกับออเดอร์ตามเวลาไทย)
+// (เลิกใช้แล้ว) เดิมเวลาโอนต้องไม่เกินกี่นาทีหลังสร้างออเดอร์ ตอนนี้ตรวจแค่วันที่ เก็บไว้กัน import อื่นพัง
 export const MAX_TRANSFER_DELAY_MIN = 60;
 
 const INIT_WAIT_MS = 40_000; // รอ worker พร้อมได้นานแค่ไหนต่อหนึ่งคำขอ (โหลดภาษาต่อเบื้องหลังได้)
@@ -93,7 +93,7 @@ async function makeWorker(): Promise<Worker> {
     console.log(`[OCR] worker พร้อมแล้ว ใช้เวลา ${Math.round((Date.now() - t0) / 1000)} วินาที`);
     return w;
   } catch (e) {
-    // โหลดภาษาไทยไม่ได้ ถอยไปใช้อังกฤษอย่างเดียว จะได้ยังอ่านยอดและวันเวลาที่เป็นตัวเลขได้
+    // โหลดภาษาไทยไม่ได้ ถอยไปใช้อังกฤษอย่างเดียว จะได้ยังอ่านยอดและวันที่ที่เป็นตัวเลขได้
     console.error("[OCR] โหลดภาษาไทยของ tesseract ไม่ได้ ใช้ eng อย่างเดียว:", e);
     S.thaiOk = false;
     return await createWorker(["eng"], 1, opts);
@@ -207,7 +207,7 @@ function receiverMatches(flat: string): boolean {
   return text.includes("com7") && text.includes("charity");
 }
 
-/* ---------- วันเวลาโอน ---------- */
+/* ---------- วันที่โอน (ไม่บังคับต้องอ่านเวลาได้) ---------- */
 
 const MONTHS = [
   "ม\\.?ค\\.?|Jan",
@@ -223,11 +223,14 @@ const MONTHS = [
   "พ\\.?ย\\.?|Nov",
   "ธ\\.?ค\\.?|Dec",
 ];
+// ส่วนเวลาเป็น optional: อ่านได้ก็ใช้ อ่านไม่ได้ก็ยังได้วันที่
 const DATE_RE = new RegExp(
-  `(\\d{1,2}) ?(${MONTHS.map((m) => `(?:${m})`).join("|")}) ?(\\d{2,4})\\D{0,4}?(\\d{1,2}):(\\d{2})(?: ?([AaPp])\\.?[Mm]\\.?)?`,
+  `(\\d{1,2}) ?(${MONTHS.map((m) => `(?:${m})`).join("|")}) ?(\\d{2,4})(?:\\D{0,4}?(\\d{1,2}):(\\d{2})(?: ?([AaPp])\\.?[Mm]\\.?)?)?`,
   "i",
 );
+// แบบตัวเลข: แบบมีเวลา (ปีกี่หลักก็ได้) และแบบไม่มีเวลา (ต้องปี 4 หลัก กันไปจับเวลาแบบ 12.30.15)
 const DATE_NUM_RE = /(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})\D{0,4}?(\d{1,2}):(\d{2})(?: ?([AaPp])\.?[Mm]\.?)?/;
+const DATE_NUM_NOTIME_RE = /(?<![\d./-])(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?!\d)/;
 
 // แปลงเป็น ISO (UTC) โดยตีความเวลาบนสลีปเป็นเวลาไทย (UTC+7)
 function toIso(day: number, mi: number, ys: string, thaiYear2: boolean, hh: number, mm: number): string | null {
@@ -249,16 +252,25 @@ function to24(hh: number, ap?: string): number {
   return hh;
 }
 
+// ไม่มีเวลาบนสลีป = ใช้ 12:00 (เที่ยงวันตามเวลาไทย) ให้ตกวันเดียวกับที่อ่านได้แน่นอน
 function parseTransferAt(spaced: string): string | null {
   const m = DATE_RE.exec(spaced);
   if (m) {
     const tok = m[2];
     const mi = MONTHS.findIndex((x) => new RegExp(`^(?:${x})$`, "i").test(tok));
-    const iso = toIso(Number(m[1]), mi, m[3], /[ก-๙]/.test(tok), to24(Number(m[4]), m[6]), Number(m[5]));
+    const hasTime = m[4] !== undefined && m[5] !== undefined;
+    const hh = hasTime ? to24(Number(m[4]), m[6]) : 12;
+    const mm = hasTime ? Number(m[5]) : 0;
+    const iso = toIso(Number(m[1]), mi, m[3], /[ก-๙]/.test(tok), hh, mm);
     if (iso) return iso;
   }
   const n = DATE_NUM_RE.exec(spaced);
-  if (n) return toIso(Number(n[1]), Number(n[2]) - 1, n[3], true, to24(Number(n[4]), n[6]), Number(n[5]));
+  if (n) {
+    const iso = toIso(Number(n[1]), Number(n[2]) - 1, n[3], true, to24(Number(n[4]), n[6]), Number(n[5]));
+    if (iso) return iso;
+  }
+  const d = DATE_NUM_NOTIME_RE.exec(spaced);
+  if (d) return toIso(Number(d[1]), Number(d[2]) - 1, d[3], true, 12, 0);
   return null;
 }
 
@@ -322,9 +334,9 @@ export async function ocrSlip(buf: Buffer): Promise<SlipOcr> {
 const thaiDay = (ms: number) => new Date(ms + 7 * 3_600_000).toISOString().slice(0, 10);
 
 // since = เวลาที่สร้างรายการ
-// เวลาโอนผ่านเมื่อ: วันเดียวกับออเดอร์ (เวลาไทย) และโอนหลังสร้างออเดอร์ไม่เกิน MAX_TRANSFER_DELAY_MIN นาที (เผื่อนาฬิกาคลาดก่อนสร้าง 2 นาที)
-// skipTime = โหมดทดสอบ: ไม่เทียบกับเวลาออเดอร์ และไม่แบน
-// แบนอัตโนมัติ: อ่านสลีปได้ และ ยอดเงินไม่ตรง + ผู้รับไม่ตรง + วันเวลาไม่ตรง ครบทั้ง 3 ข้อพร้อมกัน
+// วันที่โอนผ่านเมื่อ: เป็นวันเดียวกับวันที่สร้างออเดอร์ (เวลาไทย) และไม่ใช่วันในอนาคต (ไม่ดูเวลา)
+// skipTime = โหมดทดสอบ: ไม่เทียบกับวันที่ออเดอร์ และไม่แบน
+// แบนอัตโนมัติ: อ่านสลีปได้ และ ยอดเงินไม่ตรง + ผู้รับไม่ตรง + วันที่ไม่ตรง ครบทั้ง 3 ข้อพร้อมกัน
 export function checkSlip(
   o: SlipOcr,
   expect: { amount: number; since: string; skipTime?: boolean },
@@ -332,14 +344,9 @@ export function checkSlip(
   const amountOk = o.amounts.some((a) => Math.abs(a - expect.amount) < 0.005);
   const t = o.transferAt ? Date.parse(o.transferAt) : NaN;
   const since = Date.parse(expect.since);
-  const notFuture = Number.isFinite(t) && t <= Date.now() + 10 * 60_000;
+  const notFuture = Number.isFinite(t) && thaiDay(t) <= thaiDay(Date.now());
   const timeOk =
-    notFuture &&
-    (expect.skipTime === true ||
-      (Number.isFinite(since) &&
-        thaiDay(t) === thaiDay(since) &&
-        t >= since - 2 * 60_000 &&
-        t <= since + MAX_TRANSFER_DELAY_MIN * 60_000));
+    notFuture && (expect.skipTime === true || (Number.isFinite(since) && thaiDay(t) === thaiDay(since)));
   const ok = amountOk && o.receiverOk && timeOk;
   return {
     amount: amountOk ? expect.amount : o.amount,
