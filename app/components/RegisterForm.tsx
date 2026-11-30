@@ -133,19 +133,33 @@ const IconCamera = ({ className }: IconProps) => (
   </Icon>
 );
 
-// ย่อรูปใหญ่ก่อนส่ง (ส่งไวขึ้น + กันไฟล์ใหญ่เกินลิมิตของโฮสต์) รูปเล็กอยู่แล้วส่งตามเดิม
-// 1600px ยังอ่าน QR บนสลิปได้ชัด
+// ย่อรูปใหญ่ก่อนส่ง (ส่งไวขึ้น + กันไฟล์ใหญ่เกินลิมิตของโฮสต์) รูปไม่ใหญ่มากส่งตามเดิม
+// ย่อแบบเบา ๆ เพื่อให้ QR บนสลิปยังคมพอให้เซิร์ฟเวอร์อ่านได้ (สลิปธีมลวดลายอ่านยากกว่าปกติ)
+// ลองจากรูปใหญ่/คุณภาพสูงก่อน ถ้าไฟล์ยังเกิน ~3MB ค่อยลดลงทีละขั้น
+const SHRINK_STEPS: [number, number][] = [
+  [3000, 0.92],
+  [2400, 0.88],
+  [1800, 0.85],
+];
+const SHRINK_MAX_BYTES = 3 * 1024 * 1024;
+
 export async function shrinkImage(file: File): Promise<File> {
-  if (file.size <= 1024 * 1024) return file;
+  if (file.size <= 1.5 * 1024 * 1024) return file;
   try {
     const bmp = await createImageBitmap(file);
-    const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(bmp.width * scale);
-    canvas.height = Math.round(bmp.height * scale);
-    canvas.getContext("2d")?.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.85));
-    return blob && blob.size < file.size ? new File([blob], "slip.jpg", { type: "image/jpeg" }) : file;
+    let best: Blob | null = null;
+    for (const [maxSide, quality] of SHRINK_STEPS) {
+      const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bmp.width * scale);
+      canvas.height = Math.round(bmp.height * scale);
+      canvas.getContext("2d")?.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", quality));
+      if (!blob) continue;
+      best = blob;
+      if (blob.size <= SHRINK_MAX_BYTES) break;
+    }
+    return best && best.size < file.size ? new File([best], "slip.jpg", { type: "image/jpeg" }) : file;
   } catch {
     return file;
   }
