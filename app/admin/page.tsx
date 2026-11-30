@@ -124,6 +124,8 @@ type SpinWinner = {
   avatarUrl: string | null;
 };
 type BanDuration = "1h" | "24h" | "7d" | "permanent";
+// โหมดลบตั๋ว: tickets = ลบเฉพาะตั๋ว (เก็บรายการโอนไว้) / all = ลบทั้งรายการ (รายการโอน + สลิป + ตั๋วทุกใบ)
+type DeleteMode = "tickets" | "all";
 // จำนวนรายการ "อัตโนมัติ" / "ถูกแบน" ที่ admin เปิดดูล่าสุด (เก็บในเบราว์เซอร์) ใช้ทำจุดแดง
 type Seen = { auto: number; bans: number };
 // แอนิเมชันตอนอนุมัติ: green = การ์ดเป็นสีเขียวมีติกถูก / fly = การ์ดลอยเข้าเมนู "อนุมัติแล้ว" / collapse = ช่องว่างในรายการยุบลง
@@ -265,6 +267,32 @@ function beep() {
   }
 }
 
+// ย่อรูปสลีปใหญ่ก่อนอัปโหลด (กันไฟล์ใหญ่เกินลิมิตของโฮสต์) รูปไม่ใหญ่มากส่งตามเดิม
+async function shrinkSlip(file: File): Promise<File> {
+  if (file.size <= 3 * 1024 * 1024) return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    let best: Blob | null = null;
+    for (const [maxSide, quality] of [
+      [2400, 0.88],
+      [1800, 0.8],
+    ] as const) {
+      const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bmp.width * scale);
+      canvas.height = Math.round(bmp.height * scale);
+      canvas.getContext("2d")?.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", quality));
+      if (!blob) continue;
+      best = blob;
+      if (blob.size <= 3 * 1024 * 1024) break;
+    }
+    return best && best.size < file.size ? new File([best], "slip.jpg", { type: "image/jpeg" }) : file;
+  } catch {
+    return file;
+  }
+}
+
 // รูปโปรไฟล์ผู้ซื้อ (ไม่มีรูป/โหลดไม่ได้ = วงกลมตัวอักษรแรกของชื่อ) className = ขนาด + ขนาดตัวอักษร
 function Avatar({ src, name, className = "h-10 w-10 text-base" }: { src: string | null; name: string; className?: string }) {
   const [bad, setBad] = useState(false);
@@ -382,6 +410,14 @@ export default function AdminPage() {
   const [pwBusy, setPwBusy] = useState(false);
   const [anim, setAnim] = useState<Anim | null>(null); // รายการที่กำลังเล่นแอนิเมชันอนุมัติ
   const [pulse, setPulse] = useState(false); // เมนู "อนุมัติแล้ว" กระพริบตอนการ์ดลอยมาถึง
+
+  // แก้ไขรายการ (ปุ่มลูกศร): เปลี่ยนรูปสลีป / ลบตั๋ว
+  const [editId, setEditId] = useState<string | null>(null); // รายการที่เปิดแผงแก้ไขอยู่
+  const [editFile, setEditFile] = useState<File | null>(null); // รูปสลีปใหม่ที่เลือก (ยังไม่อัปโหลด)
+  const [editPreview, setEditPreview] = useState("");
+  const [editMsg, setEditMsg] = useState(""); // ข้อความสำเร็จในแผงแก้ไข
+  const [delConfirm, setDelConfirm] = useState<{ id: string; mode: DeleteMode } | null>(null);
+  const [slipVer, setSlipVer] = useState<Record<string, number>>({}); // เปลี่ยนรูปแล้ว: บังคับรูปในหน้าโหลดใหม่
 
   const prevReviewing = useRef<number | null>(null);
   const soundRef = useRef(true);
@@ -534,6 +570,17 @@ export default function AdminPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [zoom, menuOpen]);
 
+  // พรีวิวรูปสลีปใหม่ที่เลือกในแผงแก้ไข
+  useEffect(() => {
+    if (!editFile) {
+      setEditPreview("");
+      return;
+    }
+    const url = URL.createObjectURL(editFile);
+    setEditPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [editFile]);
+
   async function unlock(e: FormEvent) {
     e.preventDefault();
     if (!pw || pwBusy) return;
@@ -573,6 +620,10 @@ export default function AdminPage() {
     setConfirmId(null);
     setRejectId(null);
     setBanId(null);
+    setEditId(null);
+    setEditFile(null);
+    setEditMsg("");
+    setDelConfirm(null);
     setMenuOpen(false);
     setZoom(null);
     updateAnim(null);
@@ -689,6 +740,70 @@ export default function AdminPage() {
     load();
   }
 
+  // ที่อยู่รูปสลีป (เปลี่ยนรูปแล้วใส่ ?v= ให้เบราว์เซอร์โหลดรูปใหม่)
+  const slipSrc = (id: string) => `/api/admin/payments/${id}/slip-image${slipVer[id] ? `?v=${slipVer[id]}` : ""}`;
+
+  // เปิด/ปิดแผงแก้ไขของรายการ
+  function toggleEdit(id: string) {
+    setEditId((prev) => (prev === id ? null : id));
+    setEditFile(null);
+    setEditMsg("");
+    setDelConfirm(null);
+  }
+
+  // อัปโหลดรูปสลีปใหม่แทนรูปเดิม (ไม่ตรวจสลีปใหม่ ไม่เปลี่ยนสถานะรายการ)
+  async function replaceSlip(id: string, file: File) {
+    setBusyId(id);
+    setNote("");
+    setEditMsg("");
+    try {
+      const fd = new FormData();
+      fd.append("slip", await shrinkSlip(file));
+      const res = await fetch(`/api/admin/payments/${id}`, { method: "PUT", body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setNote(data.error ?? "เปลี่ยนรูปสลีปไม่สำเร็จ");
+      } else {
+        setSlipVer((v) => ({ ...v, [id]: Date.now() }));
+        setEditFile(null);
+        setEditMsg("เปลี่ยนรูปสลีปแล้ว");
+      }
+    } catch {
+      setNote("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้");
+    }
+    setBusyId(null);
+  }
+
+  // ลบตั๋ว: tickets = ลบเฉพาะตั๋ว เก็บรายการโอนไว้ / all = ลบทั้งรายการ (ตั๋วของผู้ใช้หายจากบัญชีด้วย)
+  async function deletePayment(id: string, mode: DeleteMode) {
+    setBusyId(id);
+    setNote("");
+    setEditMsg("");
+    try {
+      const res = await fetch(`/api/admin/payments/${id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setNote(data.error ?? "ลบไม่สำเร็จ");
+      } else if (mode === "all") {
+        setItems((prev) => prev.filter((x) => x.id !== id));
+        setEditId(null);
+        setEditFile(null);
+        setDetailId(null);
+      } else {
+        setEditMsg(`ลบตั๋วแล้ว ${num(Number(data.deletedTickets) || 0)} ใบ`);
+      }
+    } catch {
+      setNote("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้");
+    }
+    setBusyId(null);
+    setDelConfirm(null);
+    load();
+  }
+
   const shell = `min-h-screen bg-[#f1f7e9] text-[#14402c] ${appFont.className}`;
 
   if (gate === "locked") {
@@ -801,6 +916,10 @@ export default function AdminPage() {
     setConfirmId(null);
     setRejectId(null);
     setBanId(null);
+    setEditId(null);
+    setEditFile(null);
+    setEditMsg("");
+    setDelConfirm(null);
     setMenuOpen(false);
   }
 
@@ -917,6 +1036,151 @@ export default function AdminPage() {
       </span>
     </div>
   );
+
+  // ปุ่มลูกศร "แก้ไข" ท้ายการ์ด + แผงแก้ไข: เปลี่ยนรูปสลีป / ลบตั๋ว (ใช้ทุกแถบที่เป็นรายการ)
+  const renderEdit = (p: Item) => {
+    const open = editId === p.id;
+    const busy = busyId === p.id;
+    const confirming = delConfirm && delConfirm.id === p.id ? delConfirm.mode : null;
+    return (
+      <div className="border-t border-[#e3ecd6]">
+        <button
+          type="button"
+          onClick={() => toggleEdit(p.id)}
+          aria-expanded={open}
+          aria-label={open ? `ปิดแผงแก้ไขรายการ ${p.ref}` : `แก้ไขรายการ ${p.ref}`}
+          className="flex min-h-11 w-full items-center justify-end gap-2 px-4 py-2 text-xs font-bold text-[#4d6652] transition hover:bg-[#f8fbf3] active:scale-[0.99] sm:text-sm"
+        >
+          แก้ไข
+          <svg
+            viewBox="0 0 24 24"
+            className={`h-5 w-5 transition-transform duration-200 ${open ? "rotate-90" : ""}`}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden
+          >
+            <path d="M9 5l7 7-7 7" />
+          </svg>
+        </button>
+
+        {open && (
+          <div className="admin-fade-down space-y-5 border-t border-[#e3ecd6] bg-[#f8fbf3] p-3 sm:p-4">
+            {editMsg && (
+              <p role="status" className="text-sm font-semibold text-green-700">
+                ✓ {editMsg}
+              </p>
+            )}
+
+            {/* เปลี่ยนรูปสลีป */}
+            <div>
+              <p className="text-sm font-bold">เปลี่ยนรูปสลีป</p>
+              <p className="mt-0.5 text-[11px] text-[#6b7f6f] sm:text-xs">
+                อัปโหลดรูปใหม่แทนรูปเดิม ระบบไม่ตรวจสลีปใหม่ และไม่เปลี่ยนสถานะของรายการ
+              </p>
+              <label className="mt-2 flex min-h-24 cursor-pointer items-center justify-center overflow-hidden rounded-2xl border-2 border-dashed border-[#b9cba6] bg-white p-3 text-center text-sm font-semibold text-[#4d6652] focus-within:ring-2 focus-within:ring-[#14402c]">
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="sr-only"
+                  disabled={busy}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null;
+                    e.target.value = ""; // เลือกรูปเดิมซ้ำได้
+                    setEditFile(f);
+                    setEditMsg("");
+                  }}
+                />
+                {editPreview ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={editPreview} alt="สลีปใหม่ที่เลือก" className="max-h-64 rounded-xl object-contain" />
+                ) : (
+                  "แตะเพื่อเลือกรูปสลีปใหม่"
+                )}
+              </label>
+              {editFile && (
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setEditFile(null)}
+                    className="min-h-12 flex-1 rounded-2xl border border-[#14402c] py-3 text-sm font-semibold transition active:scale-[0.97] disabled:opacity-60"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => replaceSlip(p.id, editFile)}
+                    className="min-h-12 flex-[1.4] rounded-2xl bg-[#14402c] py-3 text-sm font-bold text-white transition active:scale-[0.97] disabled:opacity-60"
+                  >
+                    {busy ? "กำลังอัปโหลด..." : "อัปโหลดแทนรูปเดิม"}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* ลบตั๋ว */}
+            <div className="border-t border-[#e3ecd6] pt-4">
+              <p className="text-sm font-bold text-red-700">ลบตั๋ว</p>
+              <p className="mt-0.5 text-[11px] text-[#6b7f6f] sm:text-xs">
+                ตั๋วของ {p.name} ในรายการนี้ (เข้าซุ้ม {p.booth} · Lucky Draw {p.lucky}) จะหายจากบัญชีผู้ซื้อทันที กู้คืนไม่ได้
+              </p>
+
+              {confirming ? (
+                <div className="admin-fade-down mt-3">
+                  <p className="text-xs font-semibold text-red-600 sm:text-sm">
+                    {confirming === "all"
+                      ? `ลบทั้งรายการ ${p.ref}: รายการโอน + สลีป + ตั๋วทุกใบ ใช่ไหม`
+                      : `ลบเฉพาะตั๋วของรายการ ${p.ref} (เก็บรายการโอนไว้) ใช่ไหม`}
+                  </p>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setDelConfirm(null)}
+                      className="min-h-12 flex-1 rounded-2xl border border-[#14402c] py-3 text-sm font-semibold transition active:scale-[0.97] disabled:opacity-60"
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => deletePayment(p.id, confirming)}
+                      className="min-h-12 flex-[1.4] rounded-2xl bg-red-600 py-3 text-sm font-bold text-white transition active:scale-[0.97] disabled:opacity-60"
+                    >
+                      {busy ? "กำลังลบ..." : "ยืนยันลบ"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setDelConfirm({ id: p.id, mode: "tickets" })}
+                    className="min-h-12 flex-1 rounded-2xl border border-red-300 bg-white px-3 py-3 text-sm font-semibold text-red-600 transition active:scale-[0.97] disabled:opacity-60"
+                  >
+                    ลบเฉพาะตั๋ว (เก็บรายการโอนไว้)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setDelConfirm({ id: p.id, mode: "all" })}
+                    className="min-h-12 flex-1 rounded-2xl border border-red-600 bg-red-50 px-3 py-3 text-sm font-bold text-red-700 transition active:scale-[0.97] disabled:opacity-60"
+                  >
+                    ลบทั้งรายการ (รายการโอน + ตั๋ว)
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // ปุ่ม ปฏิเสธ / แบน / อนุมัติ ของรายการในแถบ "รอตรวจ"
   const renderActions = (p: Item, passed: boolean) => (
@@ -1121,7 +1385,7 @@ export default function AdminPage() {
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={`/api/admin/payments/${p.id}/slip-image`}
+              src={slipSrc(p.id)}
               alt={`สลิป ${p.ref}`}
               loading="lazy"
               className="h-full w-full object-cover object-top"
@@ -1270,6 +1534,9 @@ export default function AdminPage() {
         )}
 
         {a ? approvedFooter(p) : footer}
+
+        {/* ปุ่มลูกศรแก้ไข (เปลี่ยนรูปสลีป / ลบตั๋ว) */}
+        {!a && renderEdit(p)}
 
         {/* ติกถูกใหญ่กลางการ์ดตอนอนุมัติสำเร็จ */}
         {a && (
@@ -1731,7 +1998,7 @@ export default function AdminPage() {
           </button>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={`/api/admin/payments/${zoom}/slip-image`}
+            src={slipSrc(zoom)}
             alt="สลิป"
             className="max-h-[92vh] max-w-full rounded-2xl bg-white object-contain"
           />
