@@ -112,37 +112,17 @@ const NAV: { id: View; label: string; icon: ReactNode }[] = [
   { id: "profile", label: "โปรไฟล์", icon: <IconUser /> },
 ];
 
-// เอฟเฟคแถบล่างมือถือ (ลื่นไหลแบบ iOS 26 + ย่อตอนเลื่อน)
+// เอฟเฟคแถบล่างมือถือ (แถบแดงลื่นไหลแบบ iOS 26)
 const BOTTOM_NAV_CSS = `
-@keyframes pd-wave-flow {
-  0%   { background-position: 200% 0; }
-  100% { background-position: -100% 0; }
-}
-@keyframes pd-wave-drift {
-  0%   { transform: translate3d(-12%, 0, 0) scale(1); }
-  50%  { transform: translate3d(12%, 0, 0) scale(1.15); }
-  100% { transform: translate3d(-12%, 0, 0) scale(1); }
-}
 @keyframes pd-liquid {
   0%   { transform: scale(1, 1); }
   30%  { transform: scale(1.28, 0.88); }
   60%  { transform: scale(0.94, 1.08); }
   100% { transform: scale(1, 1); }
 }
-.pd-wave-sheen {
-  background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,0.28) 48%, rgba(255,255,255,0.08) 58%, transparent 72%);
-  background-size: 250% 100%;
-  animation: pd-wave-flow 5.5s linear infinite;
-  mix-blend-mode: soft-light;
-}
-.pd-wave-blob {
-  background: radial-gradient(ellipse at center, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0) 70%);
-  animation: pd-wave-drift 7s ease-in-out infinite;
-  filter: blur(6px);
-}
 .pd-liquid-pill { animation: pd-liquid 0.6s cubic-bezier(0.34, 1.56, 0.64, 1); }
 @media (prefers-reduced-motion: reduce) {
-  .pd-wave-sheen, .pd-wave-blob, .pd-liquid-pill { animation: none; }
+  .pd-liquid-pill { animation: none; }
 }
 `;
 
@@ -297,9 +277,6 @@ export function BottomNav({
         className="pointer-events-auto relative overflow-hidden rounded-full border border-white/15 bg-white/10 shadow-[0_10px_30px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-2xl backdrop-saturate-150 transition-transform duration-500 ease-[cubic-bezier(0.32,0.72,0,1)] will-change-transform supports-[not(backdrop-filter:blur(1px))]:bg-[#2a2a2a]"
         style={{ transform: shrunk ? "scale(0.6)" : "scale(1)", transformOrigin: "50% 100%" }}
       >
-        {/* คลื่นแสงไหลบนกระจก */}
-        <span aria-hidden className="pd-wave-sheen pointer-events-none absolute inset-0 rounded-full" />
-        <span aria-hidden className="pd-wave-blob pointer-events-none absolute -inset-y-2 left-0 w-1/2 rounded-full" />
         <span
           aria-hidden
           className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-white/50 to-transparent"

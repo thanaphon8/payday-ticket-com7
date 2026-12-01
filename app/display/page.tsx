@@ -20,7 +20,7 @@ const SHAKE_EVERY_MS = 10000; // เขย่าโหลทุกกี่ ms
 const SHAKE_DUR_MS = 1300; // เขย่าโหลนานกี่ ms
 const LOGO_SRC = "/img/com.png";
 const QR_SRC = "/img/qr.png"; // รูป QR code เข้าเว็บซื้อตั๋ว (ใส่ไฟล์ที่ public/img/qr.png)
-const END_AT = new Date("2026-12-11T00:00:00+07:00").getTime(); // นับถอยหลังถึง 00:00 น. 11 ธ.ค. 2569 (เวลาไทย)
+const END_AT = new Date("2026-12-25T00:00:00+07:00").getTime(); // นับถอยหลังถึง 00:00 น. 25 ธ.ค. 2569 (เวลาไทย)
 
 type PoolTicket = { code: string; empCode: string };
 type Sold = { booth: number; lucky: number }; // booth = ชุด / lucky = ใบ (อนุมัติแล้ว จาก /api/stats)
@@ -965,7 +965,7 @@ export default function DisplayPage() {
               </div>
               <div className="pd-pill-gold flex items-center whitespace-nowrap rounded-full font-bold text-[#7a1008]" style={{ marginTop: "2.2cqw", gap: "3cqw", padding: "0.5cqw 5cqw", fontSize: "3.8cqw" }}>
                 <Star style={{ width: "3.6cqw", height: "3.6cqw", filter: "brightness(0.82)" }} />
-                ถึงวันที่ 11 ธันวาคม
+                ถึงวันที่ 25 ธันวาคม
                 <Star style={{ width: "3.6cqw", height: "3.6cqw", filter: "brightness(0.82)" }} />
               </div>
             </div>
