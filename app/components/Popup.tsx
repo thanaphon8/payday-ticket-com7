@@ -2,6 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 
+// เปิด/ปิดการแสดง popup ทั้งหมด (false = ไม่แสดงเลย ถ้ามีแคมเปญใหม่ให้เปลี่ยนเป็น true)
+const POPUP_ENABLED = false;
+
 // รูปในการ์ด popup (ไฟล์ใน public/img/) กรอบการ์ดจะพอดีกับสัดส่วนรูปเอง
 const POPUP_IMG = "/img/popup.png";
 const POPUP_ALT = "โปรโมชั่น Payday Park";
@@ -21,6 +24,7 @@ export default function Popup({ onOpen }: { onOpen: () => void }) {
 
   // แสดงตอนเข้าเว็บ ยกเว้นวันนี้ผู้ใช้เคยติ๊ก "ไม่แสดงวันนี้" แล้ว
   useEffect(() => {
+    if (!POPUP_ENABLED) return;
     try {
       if (localStorage.getItem(HIDE_KEY) !== todayTH()) setOpen(true);
     } catch {
