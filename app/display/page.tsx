@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { Prompt } from "next/font/google";
 
 const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600", "700", "800"] });
@@ -11,9 +11,12 @@ const JAR_ROW_MAX = 5; // ระยะห่างชั้นสูงสุด
 const JAR_FILL = 20; // ตอนตั๋วเยอะ กองจะสูงถึงกี่ % ของโหล
 const TICKET_W = 13; // ความกว้างตั๋ว (% ของความกว้างโหล)
 const POLL_MS = 2000; // ดึงข้อมูลสดทุกกี่ ms
+const FETCH_TIMEOUT_MS = 10000; // ดึงข้อมูลนานเกินกี่ ms ให้ยกเลิก
 const TOAST_MS = 3500; // ป้าย "+N ใบใหม่" แสดงกี่ ms
-const FALL_MAX = 12; // ตั๋วใหม่ที่เล่นอนิเมชันหล่นต่อรอบสูงสุดกี่ใบ (ที่เกินเข้ากองเลย กันกระตุก)
+const FALL_BATCH = 10; // ตั๋วใหม่หล่นชุดละกี่ใบ
+const FALL_BATCH_MS = 1000; // เว้นระยะระหว่างชุดกี่ ms
 const FALL_STAGGER = 0.08; // หน่วงตั๋วใหม่แต่ละใบห่างกันกี่วินาที
+const FALL_BUSY_MS = 2600; // เวลาที่ตั๋ว 1 ชุดใช้หล่นจนจบ (ช่วงนี้ไม่เริ่มเขย่าโหล)
 const FX_MS = 2600; // ตั๋วเอฟเฟกต์ "+N ใบ" เล่นกี่ ms
 const CURSOR_HIDE_MS = 5000; // ไม่ขยับเมาส์กี่ ms แล้วซ่อนเมาส์
 const SHAKE_EVERY_MS = 10000; // เขย่าโหลทุกกี่ ms
@@ -23,6 +26,13 @@ const QR_SRC = "/img/qr.png"; // รูป QR code เข้าเว็บซ�
 const END_AT = new Date("2026-12-25T00:00:00+07:00").getTime(); // นับถอยหลังถึง 00:00 น. 25 ธ.ค. 2569 (เวลาไทย)
 
 type PoolTicket = { code: string; empCode: string };
+// ตั๋วที่วาดอยู่ในโหล (ลำดับใน array = ลำดับชั้น ตัวแรกอยู่ล่างสุด)
+type JarTicket = PoolTicket & {
+  slot: number; // ตำแหน่งในกอง
+  mode: "intro" | "fall" | "still"; // ตอนเปิดหน้า / ตั๋วใหม่หล่น / วางนิ่ง
+  delay: number; // หน่วงตอนตั๋วใหม่หล่น (วินาที)
+  born: number; // โผล่มาตอนเขย่ารอบที่เท่าไร
+};
 type Sold = { booth: number; lucky: number }; // booth = ชุด / lucky = ใบ (อนุมัติแล้ว จาก /api/stats)
 type Gate = "loading" | "ok" | "locked";
 
@@ -56,6 +66,28 @@ function ticketStyle(code: string, idx: number, n: number) {
     jr: (r01(code, 8) - 0.5) * 100,
     lift: 14 + r01(code, 9) * 34,
   };
+}
+
+// เอาตั๋วที่ไม่มีใน pool แล้วออก และเติมตั๋วเก่ามาแทนที่ด้านล่างกอง
+function syncJar(jar: JarTicket[], pool: PoolTicket[], waiting: Set<string>, born: number): JarTicket[] {
+  const alive = new Set(pool.map((p) => p.code));
+  const kept = jar.filter((t) => alive.has(t.code));
+  if (kept.length === jar.length) return jar;
+
+  const inJar = new Set(kept.map((t) => t.code));
+  const spare = pool.filter((p) => !inJar.has(p.code) && !waiting.has(p.code));
+  const fillCount = Math.min(jar.length - kept.length, spare.length);
+  const fill = fillCount > 0 ? spare.slice(-fillCount) : [];
+  const size = kept.length + fill.length;
+
+  const used = new Set(kept.map((t) => t.slot));
+  const free: number[] = [];
+  for (let i = 0; i < size; i++) if (!used.has(i)) free.push(i);
+
+  // ตั๋วที่ตำแหน่งเกินขนาดกอง ย้ายลงมาเติมช่องว่าง
+  const moved = kept.map((t) => (t.slot < size ? t : { ...t, slot: free.shift()! }));
+  const added: JarTicket[] = fill.map((p) => ({ ...p, slot: free.shift()!, mode: "still", delay: 0, born }));
+  return [...added, ...moved];
 }
 
 // keyframes ตั๋วถูกเขย่า: ลอยขึ้น → กระเด็นซ้ำ → หล่นลงมากระดอนนิด ๆ (สร้าง 2 ชื่อเพื่อให้เล่นซ้ำทุกรอบเขย่า)
@@ -254,7 +286,7 @@ export default function DisplayPage() {
   const [pw, setPw] = useState("");
   const [pwErr, setPwErr] = useState("");
   const [pwBusy, setPwBusy] = useState(false);
-  const [pool, setPool] = useState<PoolTicket[]>([]);
+  const [jar, setJar] = useState<JarTicket[]>([]);
   const [total, setTotal] = useState(0);
   const [toast, setToast] = useState<{ n: number; id: number } | null>(null);
   const [drop, setDrop] = useState<{ n: number; id: number } | null>(null); // ตั๋วเอฟเฟกต์ "+N ใบ" ที่หล่นลงโหล
@@ -264,14 +296,42 @@ export default function DisplayPage() {
   const [shakeN, setShakeN] = useState(0); // นับจำนวนครั้งที่เขย่าโหล
   const [shaking, setShaking] = useState(false); // กำลังเขย่าอยู่หรือไม่
 
-  const initialRef = useRef<Set<string> | null>(null); // ตั๋วที่อยู่ในโหลตอนเปิดหน้า (หล่นตามจังหวะ)
-  const knownRef = useRef<Set<string>>(new Set()); // ตั๋วที่เคยเห็นแล้ว (ใช้หาตั๋วใหม่)
+  const jarRef = useRef<JarTicket[]>([]); // ตั๋วในโหลชุดล่าสุด
+  const knownRef = useRef<Set<string> | null>(null); // ตั๋วที่เคยเห็นแล้ว (ใช้หาตั๋วใหม่)
+  const queueRef = useRef<PoolTicket[]>([]); // ตั๋วใหม่ที่รอหล่น
+  const queueTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const busyUntilRef = useRef(0); // ตั๋วชุดล่าสุดหล่นเสร็จเมื่อไร
+  const fetchingRef = useRef(false); // กันดึงข้อมูลซ้อนกัน
   const shakeRef = useRef(0); // เลขรอบเขย่าล่าสุด (ให้ fetchPool อ่านได้)
-  const bornRef = useRef<Map<string, number>>(new Map()); // ตั๋วแต่ละใบโผล่มาตอนเขย่ารอบที่เท่าไร
-  const rankRef = useRef<Map<string, number>>(new Map()); // ลำดับของตั๋วใหม่ในรอบที่เข้ามา (ใช้หน่วงตอนหล่น / จำกัดจำนวนที่เล่นอนิเมชัน)
   const toastN = useRef(0);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dropTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const commitJar = useCallback((next: JarTicket[]) => {
+    jarRef.current = next;
+    setJar(next);
+  }, []);
+
+  // ปล่อยตั๋วใหม่ลงโหลทีละชุด / โหลเต็มแล้ว เข้า 1 ใบ เอาใบล่างสุดออก 1 ใบ
+  const startQueue = useCallback(() => {
+    if (queueTimer.current) return;
+    const run = () => {
+      const batch = queueRef.current.splice(0, FALL_BATCH);
+      if (batch.length === 0) {
+        queueTimer.current = null;
+        return;
+      }
+      const next = [...jarRef.current];
+      batch.forEach((p, i) => {
+        const slot = next.length < SHOW_MAX ? next.length : next.shift()!.slot;
+        next.push({ ...p, slot, mode: "fall", delay: i * FALL_STAGGER, born: shakeRef.current });
+      });
+      busyUntilRef.current = Date.now() + FALL_BUSY_MS;
+      commitJar(next);
+      queueTimer.current = setTimeout(run, FALL_BATCH_MS);
+    };
+    run();
+  }, [commitJar]);
 
   const showToast = useCallback((n: number) => {
     toastN.current = (toastTimer.current ? toastN.current : 0) + n;
@@ -295,34 +355,41 @@ export default function DisplayPage() {
   }, []);
 
   const fetchPool = useCallback(async () => {
+    if (fetchingRef.current) return;
+    fetchingRef.current = true;
     try {
-      const res = await fetch("/api/spin", { cache: "no-store" });
+      const res = await fetch("/api/spin", { cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (res.status === 401 || res.status === 403) return setGate("locked");
       if (!res.ok) return setNote("โหลดข้อมูลไม่ได้ กำลังลองใหม่...");
       const data = (await res.json()) as { total: number; pool: PoolTicket[] };
-      const codes = data.pool.map((p) => p.code);
-      if (initialRef.current === null) {
-        initialRef.current = new Set(codes);
-        knownRef.current = new Set(codes);
-        codes.forEach((c) => bornRef.current.set(c, shakeRef.current));
+      const known = knownRef.current;
+      if (known === null) {
+        knownRef.current = new Set(data.pool.map((p) => p.code));
+        commitJar(
+          data.pool.slice(-SHOW_MAX).map((p, i) => ({ ...p, slot: i, mode: "intro", delay: 0, born: shakeRef.current }))
+        );
       } else {
-        const fresh = codes.filter((c) => !knownRef.current.has(c));
+        const fresh = data.pool.filter((p) => !known.has(p.code));
+        fresh.forEach((p) => known.add(p.code));
+
+        const alive = new Set(data.pool.map((p) => p.code));
+        queueRef.current = queueRef.current.filter((p) => alive.has(p.code));
+        const waiting = new Set([...queueRef.current, ...fresh].map((p) => p.code));
+        const synced = syncJar(jarRef.current, data.pool, waiting, shakeRef.current);
+        if (synced !== jarRef.current) commitJar(synced);
+
         if (fresh.length > 0) {
-          fresh.forEach((c, i) => {
-            knownRef.current.add(c);
-            bornRef.current.set(c, shakeRef.current);
-            rankRef.current.set(c, i);
-          });
+          queueRef.current.push(...fresh);
+          startQueue();
           showToast(fresh.length);
           showDrop(fresh.length);
         }
       }
       setGate("ok");
       setNote("");
-      setPool(data.pool);
       setTotal(data.total);
       try {
-        const st = await fetch("/api/stats", { cache: "no-store" });
+        const st = await fetch("/api/stats", { cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
         if (st.ok) {
           const v = (await st.json()) as Partial<Sold>;
           setSold({ booth: v.booth ?? 0, lucky: v.lucky ?? 0 });
@@ -332,8 +399,10 @@ export default function DisplayPage() {
       }
     } catch {
       setNote("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กำลังลองใหม่...");
+    } finally {
+      fetchingRef.current = false;
     }
-  }, [showToast, showDrop]);
+  }, [commitJar, startQueue, showToast, showDrop]);
 
   useEffect(() => {
     fetchPool();
@@ -346,12 +415,13 @@ export default function DisplayPage() {
     return () => clearInterval(t);
   }, [gate, fetchPool]);
 
-  // เขย่าโหลทุก SHAKE_EVERY_MS (ข้ามถ้าผู้ใช้ตั้งค่าลดการเคลื่อนไหว)
+  // เขย่าโหลทุก SHAKE_EVERY_MS (ข้ามถ้าผู้ใช้ตั้งค่าลดการเคลื่อนไหว หรือมีตั๋วกำลังหล่น)
   useEffect(() => {
     if (gate !== "ok") return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     let off: ReturnType<typeof setTimeout> | undefined;
     const t = setInterval(() => {
+      if (queueRef.current.length > 0 || Date.now() < busyUntilRef.current) return;
       shakeRef.current += 1;
       setShakeN(shakeRef.current);
       setShaking(true);
@@ -366,6 +436,8 @@ export default function DisplayPage() {
 
   useEffect(() => {
     return () => {
+      if (queueTimer.current) clearTimeout(queueTimer.current);
+      queueTimer.current = null;
       if (toastTimer.current) clearTimeout(toastTimer.current);
       if (dropTimer.current) clearTimeout(dropTimer.current);
     };
@@ -439,9 +511,6 @@ export default function DisplayPage() {
     }
     setPwBusy(false);
   }
-
-  // แสดงตั๋วล่าสุด SHOW_MAX ใบ (ตั๋วที่เพิ่งเข้าโหลอยู่ท้ายรายการ / ตั๋วเก่าส่วนเกินถูกซ่อนไปเอง)
-  const shown = useMemo(() => pool.slice(-SHOW_MAX), [pool]);
 
   const shell = `min-h-screen overflow-x-clip bg-[#0b0a12] text-white [color-scheme:dark] ${appFont.className}`;
 
@@ -547,8 +616,8 @@ export default function DisplayPage() {
           82% { transform: translate(0.2cqw, 0.5cqw) rotate(0.2deg); }
         }
         @keyframes pdNewGlow {
-          0% { filter: brightness(2) drop-shadow(0 0 2cqw #ffd54a); }
-          100% { filter: brightness(1) drop-shadow(0 0 0 transparent); }
+          0% { filter: brightness(2); }
+          100% { filter: brightness(1); }
         }
         @keyframes pdPop {
           0% { transform: scale(1.3); }
@@ -874,19 +943,15 @@ export default function DisplayPage() {
           <div className={`relative flex min-h-0 w-full flex-1 flex-col items-center${shaking ? " pd-shake" : ""}`}>
           <div className="pd-lid relative z-20 flex-none" style={{ width: "58cqw", height: "6.5cqw", borderRadius: "2.4cqw", marginBottom: "-1.2cqw" }} />
           <div className="pd-jar relative min-h-0 w-full flex-1 overflow-hidden" style={{ borderRadius: "13cqw 13cqw 10cqw 10cqw" }}>
-            {shown.map((t, idx) => {
-              const s = ticketStyle(t.code, idx, shown.length);
-              const isNew = initialRef.current ? !initialRef.current.has(t.code) : false;
-              const born = bornRef.current.get(t.code) ?? shakeN;
-              const tossed = shakeN > born; // เคยโดนเขย่าตั้งแต่ตั๋วใบนี้โผล่มา
-              const rank = rankRef.current.get(t.code) ?? 0; // ลำดับในรอบที่ตั๋วเข้ามา
-              const falls = isNew && rank < FALL_MAX; // ตั๋วใหม่ที่เล่นอนิเมชันหล่น (ที่เกินเข้ากองเลย กันกระตุก)
-              const delay = isNew ? rank * FALL_STAGGER : s.delay; // ตั๋วใหม่หล่นเรียงทีละใบ / ตั๋วตอนเปิดหน้าหล่นเรียงตามจังหวะ
+            {jar.map((t) => {
+              const s = ticketStyle(t.code, t.slot, jar.length);
+              const tossed = shakeN > t.born; // เคยโดนเขย่าตั้งแต่ตั๋วใบนี้โผล่มา
+              const delay = t.mode === "fall" ? t.delay : s.delay; // ตั๋วใหม่หล่นเรียงทีละใบ / ตั๋วตอนเปิดหน้าหล่นเรียงตามจังหวะ
               const anim = tossed
                 ? `${shakeN % 2 ? "pdTossA" : "pdTossB"} ${(s.dur + 1).toFixed(2)}s linear ${s.tdelay.toFixed(2)}s both`
-                : isNew && !falls
+                : t.mode === "still"
                   ? "none"
-                  : `pdDrop ${s.dur}s cubic-bezier(.3,1.2,.5,1) ${delay.toFixed(2)}s both${isNew ? `, pdNewGlow 1.8s ease-out ${delay.toFixed(2)}s both` : ""}`;
+                  : `pdDrop ${s.dur}s cubic-bezier(.3,1.2,.5,1) ${delay.toFixed(2)}s both${t.mode === "fall" ? `, pdNewGlow 1.8s ease-out ${delay.toFixed(2)}s both` : ""}`;
               return (
                 <div
                   key={t.code}
