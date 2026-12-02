@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Prompt } from "next/font/google";
 
 const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600", "700", "800"] });
@@ -34,7 +34,7 @@ type JarTicket = PoolTicket & {
   born: number; // โผล่มาตอนเขย่ารอบที่เท่าไร
 };
 type Sold = { booth: number; lucky: number }; // booth = ชุด / lucky = ใบ (อนุมัติแล้ว จาก /api/stats)
-type Gate = "loading" | "ok" | "locked";
+type Gate = "loading" | "ok";
 
 // ค่าสุ่มคงที่ต่อรหัสตั๋ว (ตั๋วแต่ละใบอยู่ตำแหน่งเดิมทุกครั้งที่วาดใหม่)
 function hash(s: string) {
@@ -283,9 +283,6 @@ const statFs = (text: string) => (text.length <= 3 ? 9 : text.length <= 5 ? 7 : 
 export default function DisplayPage() {
   const [gate, setGate] = useState<Gate>("loading");
   const [note, setNote] = useState("");
-  const [pw, setPw] = useState("");
-  const [pwErr, setPwErr] = useState("");
-  const [pwBusy, setPwBusy] = useState(false);
   const [jar, setJar] = useState<JarTicket[]>([]);
   const [total, setTotal] = useState(0);
   const [toast, setToast] = useState<{ n: number; id: number } | null>(null);
@@ -359,7 +356,6 @@ export default function DisplayPage() {
     fetchingRef.current = true;
     try {
       const res = await fetch("/api/spin", { cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-      if (res.status === 401 || res.status === 403) return setGate("locked");
       if (!res.ok) return setNote("โหลดข้อมูลไม่ได้ กำลังลองใหม่...");
       const data = (await res.json()) as { total: number; pool: PoolTicket[] };
       const known = knownRef.current;
@@ -404,16 +400,12 @@ export default function DisplayPage() {
     }
   }, [commitJar, startQueue, showToast, showDrop]);
 
+  // โหลสด: ดึงทันทีตอนเปิด แล้วดึงทุก POLL_MS (ลองใหม่เองถ้ารอบแรกพลาด)
   useEffect(() => {
     fetchPool();
-  }, [fetchPool]);
-
-  // โหลสด: ดึงทุก POLL_MS
-  useEffect(() => {
-    if (gate !== "ok") return;
     const t = setInterval(fetchPool, POLL_MS);
     return () => clearInterval(t);
-  }, [gate, fetchPool]);
+  }, [fetchPool]);
 
   // เขย่าโหลทุก SHAKE_EVERY_MS (ข้ามถ้าผู้ใช้ตั้งค่าลดการเคลื่อนไหว หรือมีตั๋วกำลังหล่น)
   useEffect(() => {
@@ -488,66 +480,7 @@ export default function DisplayPage() {
     };
   }, []);
 
-  async function unlock(e: FormEvent) {
-    e.preventDefault();
-    if (!pw || pwBusy) return;
-    setPwBusy(true);
-    setPwErr("");
-    try {
-      const res = await fetch("/api/admin/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: pw }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setPwErr(data.error ?? "เข้าสู่ระบบไม่สำเร็จ");
-      } else {
-        setPw("");
-        await fetchPool();
-      }
-    } catch {
-      setPwErr("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้");
-    }
-    setPwBusy(false);
-  }
-
   const shell = `min-h-screen overflow-x-clip bg-[#0b0a12] text-white [color-scheme:dark] ${appFont.className}`;
-
-  if (gate === "locked") {
-    return (
-      <div className={shell}>
-        <main className="mx-auto max-w-md px-5 py-16 text-center">
-          <h1 className="text-2xl font-bold">Lucky Draw Display</h1>
-          <p className="mt-3 text-sm text-white/60">กรอกรหัสผ่าน admin เพื่อเข้าใช้งาน</p>
-          <form onSubmit={unlock} className="mt-5">
-            <input
-              type="password"
-              value={pw}
-              onChange={(e) => setPw(e.target.value)}
-              placeholder="รหัสผ่าน admin"
-              autoComplete="current-password"
-              autoFocus
-              maxLength={200}
-              className="min-h-12 w-full rounded-xl border border-white/15 bg-[#2a2a2a] px-4 py-3 text-base text-white outline-none focus:border-white/60 focus:ring-2 focus:ring-white/20"
-            />
-            {pwErr && (
-              <p role="alert" className="mt-3 text-sm font-medium text-red-500">
-                {pwErr}
-              </p>
-            )}
-            <button
-              type="submit"
-              disabled={pwBusy || pw.length === 0}
-              className="mt-4 min-h-12 w-full rounded-2xl bg-[#e50914] py-3 text-sm font-bold text-white disabled:opacity-60"
-            >
-              {pwBusy ? "กำลังตรวจสอบ..." : "เข้าสู่หน้าจอแสดงผล"}
-            </button>
-          </form>
-        </main>
-      </div>
-    );
-  }
 
   if (gate !== "ok") {
     return (

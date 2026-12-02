@@ -8,7 +8,9 @@ const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600
 // ต้องตรงกับ EMP_CODE_LENGTH ใน lib/tickets.ts (จำนวนหลักสูงสุด / รหัสสั้นกว่านี้ช่องหน้าแสดง x)
 const EMP_LEN = 7;
 const SHOW_MAX = 120; // จำนวนตั๋วสูงสุดที่วาดหล่นในโหล (ตัวเลข "เหลือ ... ใบ" นับจริงทั้งหมด)
-const DROP_MAX = 30; // ตั๋วใหม่ที่เล่นแอนิเมชันหล่นพร้อมกันได้สูงสุดกี่ใบ (เกินนี้แสดงเลยไม่เล่นแอนิเมชัน ประหยัดทรัพยากร)
+const FALL_BATCH = 10; // ตั๋วใหม่หล่นชุดละกี่ใบ (เหมือนหน้า display)
+const FALL_BATCH_MS = 1000; // เว้นระยะระหว่างชุดกี่ ms
+const FALL_STAGGER = 0.08; // หน่วงตั๋วใหม่แต่ละใบห่างกันกี่วินาที
 const JAR_COLS = 7; // จำนวนตั๋วต่อ 1 ชั้นในโหล
 const JAR_ROW_MAX = 5; // ระยะห่างชั้นสูงสุด (% ของความสูงโหล) ตอนตั๋วน้อย
 const JAR_FILL = 20; // ตอนตั๋วเยอะ กองจะสูงถึงกี่ % ของโหล (กองอยู่ก้นโหล)
@@ -341,6 +343,7 @@ export default function SpinPage() {
   const [pwErr, setPwErr] = useState("");
   const [pwBusy, setPwBusy] = useState(false);
   const [pool, setPool] = useState<PoolTicket[]>([]);
+  const [waiting, setWaiting] = useState<Set<string>>(() => new Set()); // ตั๋วใหม่ที่รอคิวหล่น (ยังไม่วาดในโหล)
   const [total, setTotal] = useState(0);
   const [winners, setWinners] = useState<Winner[]>([]);
   const [toast, setToast] = useState<{ n: number; id: number; out: boolean } | null>(null); // ป้าย "+N ใบใหม่" (out = กำลังจางหาย)
@@ -378,10 +381,13 @@ export default function SpinPage() {
   // รีเฟรชสด: ไม่เขียนทับตอนกำลังสุ่ม และทิ้งผลที่ขอไว้ก่อนเริ่ม/จบการสุ่ม (กันตั๋วที่ถูกตัดแล้วกลับมาในโหล)
   const spinningRef = useRef(false);
   const seqRef = useRef(0);
-  // ตั๋วที่อยู่ในโหลตอนเปิดหน้า: หล่นตามจังหวะสุ่ม / ตั๋วที่เพิ่งเข้ามาทีหลังหล่นทันที + เรืองแสง
+  // ตั๋วที่อยู่ในโหลตอนเปิดหน้า: หล่นตามจังหวะสุ่ม / ตั๋วที่เพิ่งเข้ามาทีหลังหล่นเป็นชุด ๆ + เรืองแสง (เหมือนหน้า display)
   const initialRef = useRef<Set<string> | null>(null);
   const knownRef = useRef<Set<string>>(new Set()); // ตั๋วที่เคยเห็นแล้ว (ใช้หาตั๋วใหม่)
   const dropRef = useRef<Set<string>>(new Set()); // ตั๋วใหม่ที่กำลังเล่นแอนิเมชันหล่น (เล่นจบแล้วถูกลบออก)
+  const delayRef = useRef<Map<string, number>>(new Map()); // หน่วงตั๋วใหม่แต่ละใบในชุด (วินาที)
+  const queueRef = useRef<string[]>([]); // รหัสตั๋วใหม่ที่รอหล่น
+  const queueTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settledRef = useRef<Set<string>>(new Set()); // ตั๋วที่แอนิเมชันจบแล้ว: ถอดแอนิเมชันออกให้เหลือตั๋วนิ่ง ๆ (ประหยัดทรัพยากร)
   const toastN = useRef(0);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null); // เริ่มจางหาย
@@ -403,6 +409,29 @@ export default function SpinPage() {
         setToast(null);
       }, TOAST_FADE_MS);
     }, TOAST_MS);
+  }, []);
+
+  // ปล่อยตั๋วใหม่ลงโหลทีละชุด FALL_BATCH ใบ เว้น FALL_BATCH_MS และหน่วงทีละใบ FALL_STAGGER (เหมือนหน้า display)
+  const startQueue = useCallback(() => {
+    if (queueTimer.current) return;
+    const run = () => {
+      const batchCodes = queueRef.current.splice(0, FALL_BATCH);
+      if (batchCodes.length === 0) {
+        queueTimer.current = null;
+        return;
+      }
+      batchCodes.forEach((code, i) => {
+        dropRef.current.add(code);
+        delayRef.current.set(code, i * FALL_STAGGER);
+      });
+      setWaiting((prev) => {
+        const next = new Set(prev);
+        batchCodes.forEach((c) => next.delete(c));
+        return next;
+      });
+      queueTimer.current = setTimeout(run, FALL_BATCH_MS);
+    };
+    run();
   }, []);
 
   const load = useCallback(async () => {
@@ -438,21 +467,39 @@ export default function SpinPage() {
       if (!res.ok) return;
       const data = (await res.json()) as { total: number; pool: PoolTicket[]; winners: Winner[] };
       if (spinningRef.current || seq !== seqRef.current) return;
-      // ตั๋วที่ไม่เคยเห็นมาก่อน = ตั๋วใหม่ (admin เพิ่งอนุมัติ) → โชว์ป้าย +N + ตั๋วหล่นลงโหลตามจำนวนที่เพิ่ม
+
+      // ตั๋วที่ไม่มีใน pool แล้ว (ถูกรางวัล/ถูกลบ) ออกจากคิวรอหล่น
+      const alive = new Set(data.pool.map((p) => p.code));
+      queueRef.current = queueRef.current.filter((c) => alive.has(c));
+
+      // ตั๋วที่ไม่เคยเห็นมาก่อน = ตั๋วใหม่ (admin เพิ่งอนุมัติ) → โชว์ป้าย +N + เข้าคิวหล่นลงโหลเป็นชุด ๆ
       const fresh = data.pool.filter((p) => !knownRef.current.has(p.code));
+      const queued: string[] = [];
       if (fresh.length > 0) {
         fresh.forEach((p) => knownRef.current.add(p.code));
-        // เล่นแอนิเมชันหล่นเฉพาะ DROP_MAX ใบล่าสุด (ใบที่เหลือแสดงเลย ไม่เล่นแอนิเมชัน ประหยัดทรัพยากร)
-        fresh.slice(-DROP_MAX).forEach((p) => dropRef.current.add(p.code));
-        showToast(fresh.length);
+        // คิวเฉพาะ SHOW_MAX ใบล่าสุด (ใบที่เหลือเก่ากว่าที่โหลวาดอยู่แล้ว แสดงเลยไม่เล่นแอนิเมชัน)
+        fresh.slice(-SHOW_MAX).forEach((p) => queued.push(p.code));
+        queueRef.current.push(...queued);
       }
+      setWaiting((prev) => {
+        const next = new Set<string>();
+        prev.forEach((c) => {
+          if (alive.has(c)) next.add(c);
+        });
+        queued.forEach((c) => next.add(c));
+        return next;
+      });
       setPool(data.pool);
       setTotal(data.total);
       setWinners(data.winners);
+      if (fresh.length > 0) {
+        startQueue();
+        showToast(fresh.length);
+      }
     } catch {
       /* เน็ตหลุดชั่วคราว รอบถัดไปลองใหม่เอง */
     }
-  }, [showToast]);
+  }, [showToast, startQueue]);
 
   useEffect(() => {
     load();
@@ -482,6 +529,8 @@ export default function SpinPage() {
       fx.current.forEach(clearTimeout);
       if (toastTimer.current) clearTimeout(toastTimer.current);
       if (toastEndTimer.current) clearTimeout(toastEndTimer.current);
+      if (queueTimer.current) clearTimeout(queueTimer.current);
+      queueTimer.current = null;
       stopSpin();
       stopVictory();
       fwActive.current = false;
@@ -998,8 +1047,8 @@ export default function SpinPage() {
     };
   });
 
-  // แสดงตั๋วล่าสุด SHOW_MAX ใบ (ตั๋วที่เพิ่งเข้าโหลอยู่ท้ายรายการ จึงเห็นตอนหล่นลงมา)
-  const shown = useMemo(() => pool.slice(-SHOW_MAX), [pool]);
+  // แสดงตั๋วล่าสุด SHOW_MAX ใบ (ไม่รวมตั๋วใหม่ที่ยังรอคิวหล่น / ตั๋วที่เพิ่งเข้าโหลอยู่ท้ายรายการ จึงเห็นตอนหล่นลงมา)
+  const shown = useMemo(() => pool.filter((t) => !waiting.has(t.code)).slice(-SHOW_MAX), [pool, waiting]);
 
   const shell = `min-h-screen overflow-x-clip bg-[#141414] text-white [color-scheme:dark] ${appFont.className}`;
 
@@ -2231,15 +2280,15 @@ export default function SpinPage() {
                 >
                   {shown.map((t, idx) => {
                     const s = ticketStyle(t.code, idx, shown.length);
-                    // ตั๋วที่เพิ่งเข้าโหล (admin เพิ่งอนุมัติ): หล่นทันที + เรืองแสง แล้วถอดแอนิเมชันออกเมื่อจบ (ประหยัดทรัพยากร)
+                    // ตั๋วที่เพิ่งเข้าโหล (admin เพิ่งอนุมัติ): หล่นเป็นชุด ๆ หน่วงทีละใบ + เรืองแสง แล้วถอดแอนิเมชันออกเมื่อจบ (เหมือนหน้า display)
                     // ตั๋วที่อยู่ตั้งแต่เปิดหน้า: หล่นตามจังหวะสุ่ม แล้วถอดแอนิเมชันออกเมื่อจบเช่นกัน
                     const settled = settledRef.current.has(t.code);
                     const isNew = !settled && dropRef.current.has(t.code);
-                    const delay = isNew ? 0 : s.delay;
+                    const delay = isNew ? (delayRef.current.get(t.code) ?? 0) : s.delay;
                     const anim = settled
                       ? "none"
-                      : `pdDrop ${s.dur}s cubic-bezier(.3,1.2,.5,1) ${delay}s both${
-                          isNew ? ", pdNewGlow 1.8s ease-out 0s both" : ""
+                      : `pdDrop ${s.dur}s cubic-bezier(.3,1.2,.5,1) ${delay.toFixed(2)}s both${
+                          isNew ? `, pdNewGlow 1.8s ease-out ${delay.toFixed(2)}s both` : ""
                         }`;
                     return (
                       <div
@@ -2250,6 +2299,7 @@ export default function SpinPage() {
                           if (e.animationName !== (isNew ? "pdNewGlow" : "pdDrop")) return;
                           settledRef.current.add(t.code);
                           dropRef.current.delete(t.code);
+                          delayRef.current.delete(t.code);
                           e.currentTarget.style.animation = "none";
                         }}
                         className="pd-ticket absolute flex flex-col items-center justify-center font-bold leading-none"

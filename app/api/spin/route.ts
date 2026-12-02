@@ -5,7 +5,8 @@ import { requireAdmin } from "@/lib/auth";
 import { departmentsOf, getCompany } from "../../components/departments";
 import { branchesOf, branchFullLabel } from "../../components/branches";
 
-// เฉพาะแอดมิน (ล็อกอิน + กรอกรหัส admin แล้ว)
+// GET: เปิดสาธารณะ (หน้า display) ได้ total + pool / ถ้าเป็นแอดมินจะได้ winners เพิ่ม
+// POST: เฉพาะแอดมิน (ล็อกอิน + กรอกรหัส admin แล้ว)
 // โหล = ตั๋ว Lucky Draw ที่ออกแล้ว มีรหัสพนักงาน และยังไม่ถูกรางวัล
 // ตั๋วเก่าที่ไม่มี empCode ไม่เข้าโหล
 const POOL_FILTER = {
@@ -48,10 +49,10 @@ async function orgOfUsers(db: Db, userIds: (ObjectId | undefined)[]): Promise<Ma
   return out;
 }
 
-// โหลปัจจุบัน + รายชื่อผู้ถูกรางวัลแล้ว
+// โหลปัจจุบัน (สาธารณะ) + รายชื่อผู้ถูกรางวัลแล้ว (เฉพาะแอดมิน)
 export async function GET() {
   const guard = await requireAdmin();
-  if (!guard.ok) return deny(guard.status);
+  const isAdmin = guard.ok;
 
   const db = await getDb();
   const orders = db.collection("orders");
@@ -59,11 +60,13 @@ export async function GET() {
   const [poolDesc, winners] = await Promise.all([
     // เอาตั๋วใหม่สุด POOL_SHOW_MAX ใบ (เรียง _id ใหม่→เก่า) ไม่งั้นพอตั๋วเกิน 1000 ใบ ตั๋วใหม่จะไม่เข้า pool
     orders.find(POOL_FILTER, { projection: { code: 1, empCode: 1 } }).sort({ _id: -1 }).limit(POOL_SHOW_MAX).toArray(),
-    orders
-      .find({ ticket: "lucky", won: true })
-      .sort({ wonAt: -1 })
-      .project({ code: 1, empCode: 1, name: 1, wonAt: 1, userId: 1 })
-      .toArray(),
+    isAdmin
+      ? orders
+          .find({ ticket: "lucky", won: true })
+          .sort({ wonAt: -1 })
+          .project({ code: 1, empCode: 1, name: 1, wonAt: 1, userId: 1 })
+          .toArray()
+      : Promise.resolve([] as Document[]),
   ]);
   const pool = poolDesc.reverse(); // เก่า→ใหม่ (หน้า display หยิบจากท้าย array เป็นตั๋วล่าสุด)
   const total = await orders.countDocuments(POOL_FILTER);
@@ -72,24 +75,27 @@ export async function GET() {
     winners.map((d) => d.userId as ObjectId | undefined),
   );
 
-  return NextResponse.json({
-    total, // จำนวนตั๋วในโหลทั้งหมด
-    pool: pool.map((d) => ({ code: d.code as string, empCode: d.empCode as string })), // ใหม่สุดไม่เกิน 1000 ใบ เรียงเก่า→ใหม่ ไว้แสดงตอนตั๋วหล่นลงโหล
-    winners: winners.map((d) => {
-      const uid = d.userId ? String(d.userId) : "";
-      const org = orgs.get(uid);
-      return {
-        code: d.code as string,
-        empCode: d.empCode as string,
-        name: d.name as string,
-        wonAt: (d.wonAt as string | undefined) ?? null,
-        company: org?.company ?? null,
-        department: org?.department ?? null,
-        userId: uid || null,
-        avatarAt: org?.avatarAt ?? null,
-      };
-    }),
-  });
+  return NextResponse.json(
+    {
+      total, // จำนวนตั๋วในโหลทั้งหมด
+      pool: pool.map((d) => ({ code: d.code as string, empCode: d.empCode as string })), // ใหม่สุดไม่เกิน 1000 ใบ เรียงเก่า→ใหม่ ไว้แสดงตอนตั๋วหล่นลงโหล
+      winners: winners.map((d) => {
+        const uid = d.userId ? String(d.userId) : "";
+        const org = orgs.get(uid);
+        return {
+          code: d.code as string,
+          empCode: d.empCode as string,
+          name: d.name as string,
+          wonAt: (d.wonAt as string | undefined) ?? null,
+          company: org?.company ?? null,
+          department: org?.department ?? null,
+          userId: uid || null,
+          avatarAt: org?.avatarAt ?? null,
+        };
+      }),
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }
 
 // สุ่มผู้ถูกรางวัล: body = { count } (ไม่ส่ง = 1 คน / สูงสุด MAX_BATCH)
