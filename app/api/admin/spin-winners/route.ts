@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { ObjectId, type Document } from "mongodb";
 import { getDb } from "@/lib/mongodb";
-import { requireAdmin } from "@/lib/auth";
+import { clearFails, clientKey, lockedMinutes, recordFail, requireAdmin, verifyAdminPassword } from "@/lib/auth";
 import { departmentsOf, getCompany } from "../../../components/departments";
 import { branchesOf, branchFullLabel } from "../../../components/branches";
 
@@ -72,4 +72,33 @@ export async function GET() {
     .reverse();
 
   return NextResponse.json({ winners });
+}
+
+// รีเซ็ตผลสุ่มทั้งหมด: คืนตั๋วของผู้ถูกรางวัลทุกคนกลับเข้าโหล เหมือนยังไม่เคยสุ่ม + ลบประวัติผู้ถูกรางวัล
+// body = { password } ต้องเป็นรหัสผ่านเดียวกับ admin (ถามทุกครั้ง แม้ปลดล็อกอยู่แล้ว)
+export async function DELETE(req: Request) {
+  const guard = await requireAdmin();
+  if (!guard.ok)
+    return NextResponse.json({ error: guard.status === 401 ? "กรุณาเข้าสู่ระบบ" : "ไม่มีสิทธิ์" }, { status: guard.status });
+
+  const key = clientKey(req, "admin-spin-reset");
+  const mins = lockedMinutes(key);
+  if (mins > 0) {
+    return NextResponse.json({ error: `กรอกผิดหลายครั้ง ลองใหม่ใน ${mins} นาที` }, { status: 429 });
+  }
+
+  const body = await req.json().catch(() => null);
+  const password = typeof body?.password === "string" ? body.password.slice(0, 200) : "";
+  if (!verifyAdminPassword(password)) {
+    recordFail(key);
+    return NextResponse.json({ error: "รหัสผ่าน admin ไม่ถูกต้อง" }, { status: 403 });
+  }
+  clearFails(key);
+
+  const db = await getDb();
+  const r = await db
+    .collection("orders")
+    .updateMany({ ticket: "lucky", won: true }, { $set: { won: false }, $unset: { wonAt: "", wonBy: "" } });
+
+  return NextResponse.json({ ok: true, reset: r.modifiedCount });
 }

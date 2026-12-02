@@ -419,6 +419,13 @@ export default function AdminPage() {
   const [delConfirm, setDelConfirm] = useState<{ id: string; mode: DeleteMode } | null>(null);
   const [slipVer, setSlipVer] = useState<Record<string, number>>({}); // เปลี่ยนรูปแล้ว: บังคับรูปในหน้าโหลดใหม่
 
+  // รีเซ็ตผลสุ่ม (แถบ "ผลสุ่ม Spin"): คืนตั๋วของผู้ถูกรางวัลทุกคนกลับเข้าโหล ต้องกรอกรหัสผ่าน admin ทุกครั้ง
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetPw, setResetPw] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetErr, setResetErr] = useState("");
+  const [resetMsg, setResetMsg] = useState("");
+
   const prevReviewing = useRef<number | null>(null);
   const soundRef = useRef(true);
   const tabRef = useRef<Tab>("reviewing");
@@ -624,6 +631,8 @@ export default function AdminPage() {
     setEditFile(null);
     setEditMsg("");
     setDelConfirm(null);
+    closeReset();
+    setResetMsg("");
     setMenuOpen(false);
     setZoom(null);
     updateAnim(null);
@@ -738,6 +747,43 @@ export default function AdminPage() {
     }
     setBusyId(null);
     load();
+  }
+
+  // ปิดแผงยืนยันรีเซ็ตผลสุ่ม + ล้างรหัสผ่านที่กรอกค้างไว้
+  function closeReset() {
+    setResetOpen(false);
+    setResetPw("");
+    setResetErr("");
+  }
+
+  // รีเซ็ตผลสุ่ม: เซิร์ฟเวอร์ตรวจรหัสผ่าน admin ทุกครั้ง แล้วคืนตั๋วทุกใบของผู้ถูกรางวัลกลับเข้าโหล + ลบรายชื่อผู้ถูกรางวัล
+  async function resetSpin(e: FormEvent) {
+    e.preventDefault();
+    if (!resetPw || resetBusy) return;
+    setResetBusy(true);
+    setResetErr("");
+    setResetMsg("");
+    try {
+      const res = await fetch("/api/admin/spin-winners", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: resetPw }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setGate("locked"); // ปลดล็อก admin หมดอายุระหว่างเปิดหน้า
+      } else if (!res.ok) {
+        setResetErr(data.error ?? "รีเซ็ตไม่สำเร็จ");
+      } else {
+        setSpinList([]);
+        setResetMsg(`รีเซ็ตแล้ว คืนตั๋ว ${num(Number(data.reset) || 0)} ใบเข้าโหล (หน้า /spin ที่เปิดอยู่จะเห็นตั๋วกลับมาเองภายในไม่กี่วินาที)`);
+        closeReset();
+        load();
+      }
+    } catch {
+      setResetErr("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้");
+    }
+    setResetBusy(false);
   }
 
   // ที่อยู่รูปสลีป (เปลี่ยนรูปแล้วใส่ ?v= ให้เบราว์เซอร์โหลดรูปใหม่)
@@ -920,6 +966,8 @@ export default function AdminPage() {
     setEditFile(null);
     setEditMsg("");
     setDelConfirm(null);
+    closeReset();
+    setResetMsg("");
     setMenuOpen(false);
   }
 
@@ -1024,6 +1072,71 @@ export default function AdminPage() {
   const noMatch = (
     <div className="admin-fade-down mt-6 rounded-3xl border border-dashed border-[#b9cba6] bg-white/60 p-8 text-center text-sm text-[#4d6652] sm:text-base">
       ไม่พบรายการที่ตรงกับ “{q}”
+    </div>
+  );
+
+  // ปุ่ม + แผงยืนยันรีเซ็ตผลสุ่ม (แถบ "ผลสุ่ม Spin") ต้องกรอกรหัสผ่าน admin ทุกครั้ง
+  const resetBox = (
+    <div className="admin-fade-down mt-3">
+      {resetMsg && (
+        <p role="status" className="mb-3 text-sm font-semibold text-green-700">
+          ✓ {resetMsg}
+        </p>
+      )}
+      {resetOpen ? (
+        <form onSubmit={resetSpin} className="rounded-3xl border border-red-300 bg-red-50 p-4">
+          <p className="text-sm font-bold text-red-700">รีเซ็ตผลสุ่มทั้งหมด</p>
+          <p className="mt-1 text-xs text-red-700 sm:text-sm">
+            ตั๋วของผู้ถูกรางวัลทุกคน ({num(spinList?.length ?? 0)} คน) จะกลับเข้าโหลเหมือนยังไม่เคยสุ่ม และรายชื่อผู้ถูกรางวัลจะถูกลบ กู้คืนไม่ได้
+          </p>
+          <input
+            type="password"
+            value={resetPw}
+            onChange={(e) => setResetPw(e.target.value)}
+            placeholder="กรอกรหัสผ่าน admin เพื่อยืนยัน"
+            autoComplete="current-password"
+            autoFocus
+            maxLength={200}
+            className="mt-3 min-h-12 w-full rounded-xl border border-red-300 bg-white px-4 py-3 text-base outline-none transition focus:border-red-600 focus:ring-2 focus:ring-red-200 sm:text-sm"
+          />
+          {resetErr && (
+            <p role="alert" className="admin-fade-down mt-2 text-sm font-medium text-red-600">
+              {resetErr}
+            </p>
+          )}
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={closeReset}
+              disabled={resetBusy}
+              className="min-h-12 flex-1 rounded-2xl border border-[#14402c] bg-white py-3 text-sm font-semibold transition active:scale-[0.97] disabled:opacity-60"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="submit"
+              disabled={resetBusy || resetPw.length === 0}
+              className="min-h-12 flex-[1.4] rounded-2xl bg-red-600 py-3 text-sm font-bold text-white transition active:scale-[0.97] disabled:opacity-60"
+            >
+              {resetBusy ? "กำลังรีเซ็ต..." : "ยืนยันรีเซ็ตผลสุ่ม"}
+            </button>
+          </div>
+        </form>
+      ) : (
+        spinList &&
+        spinList.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setResetOpen(true);
+              setResetMsg("");
+            }}
+            className="min-h-11 rounded-full border border-red-600 bg-red-50 px-5 py-2.5 text-xs font-bold text-red-700 transition active:scale-95 sm:text-sm"
+          >
+            รีเซ็ตผลสุ่ม (คืนตั๋วเข้าโหล)
+          </button>
+        )
+      )}
     </div>
   );
 
@@ -1731,7 +1844,13 @@ export default function AdminPage() {
                   </div>
                 ) : spinList && spinList.length === 0 ? (
                   <div className="admin-fade-down mt-6 rounded-3xl border border-dashed border-[#b9cba6] bg-white/60 p-8 text-center text-sm text-[#4d6652] sm:text-base">
-                    ยังไม่มีผู้ถูกรางวัลจากตู้สุ่ม
+                    {resetMsg ? (
+                      <p role="status" className="font-semibold text-green-700">
+                        ✓ {resetMsg}
+                      </p>
+                    ) : (
+                      "ยังไม่มีผู้ถูกรางวัลจากตู้สุ่ม"
+                    )}
                   </div>
                 ) : spinRows.length === 0 ? (
                   noMatch
@@ -1741,6 +1860,7 @@ export default function AdminPage() {
                       ผู้ถูกรางวัลทั้งหมด {num(spinList?.length ?? 0)} คน
                       {searching ? ` · พบ ${num(spinRows.length)} คน` : ""}
                     </p>
+                    {resetBox}
                     <ul className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
                       {spinRows.map((w) => (
                         <li key={w.id} className="admin-card-in min-w-0 overflow-hidden rounded-3xl border border-[#e3ecd6] bg-white">

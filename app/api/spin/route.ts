@@ -16,6 +16,7 @@ const POOL_FILTER = {
 
 const MAX_DRAW_TRIES = 5;
 const MAX_BATCH = 20; // สุ่มได้สูงสุดกี่คนต่อการกดครั้งเดียว (ต้องตรงกับ MAX_BATCH ในหน้า spin)
+const POOL_SHOW_MAX = 1000; // ส่งตั๋วใหม่สุดกี่ใบไปแสดงในโหล
 
 function deny(status: 401 | 403) {
   return NextResponse.json({ error: status === 401 ? "กรุณาเข้าสู่ระบบ" : "ไม่มีสิทธิ์" }, { status });
@@ -55,14 +56,16 @@ export async function GET() {
   const db = await getDb();
   const orders = db.collection("orders");
 
-  const [pool, winners] = await Promise.all([
-    orders.find(POOL_FILTER, { projection: { code: 1, empCode: 1 } }).limit(1000).toArray(),
+  const [poolDesc, winners] = await Promise.all([
+    // เอาตั๋วใหม่สุด POOL_SHOW_MAX ใบ (เรียง _id ใหม่→เก่า) ไม่งั้นพอตั๋วเกิน 1000 ใบ ตั๋วใหม่จะไม่เข้า pool
+    orders.find(POOL_FILTER, { projection: { code: 1, empCode: 1 } }).sort({ _id: -1 }).limit(POOL_SHOW_MAX).toArray(),
     orders
       .find({ ticket: "lucky", won: true })
       .sort({ wonAt: -1 })
       .project({ code: 1, empCode: 1, name: 1, wonAt: 1, userId: 1 })
       .toArray(),
   ]);
+  const pool = poolDesc.reverse(); // เก่า→ใหม่ (หน้า display หยิบจากท้าย array เป็นตั๋วล่าสุด)
   const total = await orders.countDocuments(POOL_FILTER);
   const orgs = await orgOfUsers(
     db,
@@ -71,7 +74,7 @@ export async function GET() {
 
   return NextResponse.json({
     total, // จำนวนตั๋วในโหลทั้งหมด
-    pool: pool.map((d) => ({ code: d.code as string, empCode: d.empCode as string })), // สูงสุด 1000 ใบ ไว้แสดงตอนตั๋วหล่นลงโหล
+    pool: pool.map((d) => ({ code: d.code as string, empCode: d.empCode as string })), // ใหม่สุดไม่เกิน 1000 ใบ เรียงเก่า→ใหม่ ไว้แสดงตอนตั๋วหล่นลงโหล
     winners: winners.map((d) => {
       const uid = d.userId ? String(d.userId) : "";
       const org = orgs.get(uid);
