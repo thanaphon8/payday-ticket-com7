@@ -25,7 +25,7 @@ type BarcodeDetectorCtor = {
   new (opts?: { formats?: string[] }): BarcodeDetectorLike;
   getSupportedFormats?: () => Promise<string[]>;
 };
-type TrackCaps = { torch?: boolean; zoom?: { min: number; max: number; step?: number }; focusMode?: string[] };
+type TrackCaps = { zoom?: { min: number; max: number; step?: number }; focusMode?: string[] };
 
 const COOLDOWN_MS = 4000; // รหัสเดิมยิงซ้ำภายในกี่ ms ให้ข้าม (กันกล้องอ่านซ้ำรัว ๆ)
 const CONFIRM_READS = 2; // กล้องต้องอ่านรหัสเดิมกี่ครั้งติดกันก่อนส่งเซิร์ฟเวอร์ (กันอ่านผิด)
@@ -84,8 +84,6 @@ export default function TicketScanPage() {
   const [camOn, setCamOn] = useState(true); // ปุ่มเปิด/ปิดกล้อง
   const [camKey, setCamKey] = useState(0); // เพิ่มค่าเพื่อรีสตาร์ทกล้อง (กล้องหลุด/กลับมาจากพื้นหลัง)
   const [camErr, setCamErr] = useState("");
-  const [torchOk, setTorchOk] = useState(false);
-  const [torch, setTorch] = useState(false);
   const [zoomCap, setZoomCap] = useState<{ min: number; max: number; step: number } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [manual, setManual] = useState("");
@@ -209,8 +207,6 @@ export default function TicketScanPage() {
     let controls: { stop: () => void } | null = null;
     let stream: MediaStream | null = null;
     setCamErr("");
-    setTorch(false);
-    setTorchOk(false);
     setZoomCap(null);
     pendRef.current = { code: "", count: 0, at: 0 };
 
@@ -248,7 +244,6 @@ export default function TicketScanPage() {
         if (caps.focusMode?.includes("continuous")) {
           track.applyConstraints({ advanced: [{ focusMode: "continuous" } as unknown as MediaTrackConstraintSet] }).catch(() => {});
         }
-        setTorchOk(!!caps.torch);
         if (caps.zoom && caps.zoom.max > caps.zoom.min) {
           setZoomCap({ min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step || 0.1 });
           setZoom(caps.zoom.min);
@@ -352,13 +347,6 @@ export default function TicketScanPage() {
       lock?.release().catch(() => {});
     };
   }, [gate, camOn]);
-
-  // ไฟฉาย
-  useEffect(() => {
-    const t = trackRef.current;
-    if (!t || !torchOk) return;
-    t.applyConstraints({ advanced: [{ torch } as unknown as MediaTrackConstraintSet] }).catch(() => {});
-  }, [torch, torchOk]);
 
   // ซูม
   useEffect(() => {
@@ -527,32 +515,18 @@ export default function TicketScanPage() {
           </button>
         </div>
 
-        {camOn && (torchOk || zoomCap) && (
+        {camOn && zoomCap && (
           <div className="mt-3 flex items-center gap-3">
-            {torchOk && (
-              <button
-                type="button"
-                onClick={() => setTorch((v) => !v)}
-                aria-pressed={torch}
-                className={`min-h-11 shrink-0 rounded-full px-5 py-2.5 text-sm font-bold ${
-                  torch ? "bg-white text-black" : "border border-white/40 text-white"
-                }`}
-              >
-                {torch ? "ปิดไฟ" : "เปิดไฟ"}
-              </button>
-            )}
-            {zoomCap && (
-              <input
-                type="range"
-                min={zoomCap.min}
-                max={zoomCap.max}
-                step={zoomCap.step}
-                value={zoom}
-                onChange={(e) => setZoom(Number(e.target.value))}
-                aria-label="ซูมกล้อง"
-                className="h-11 min-w-0 flex-1 accent-[#e50914]"
-              />
-            )}
+            <input
+              type="range"
+              min={zoomCap.min}
+              max={zoomCap.max}
+              step={zoomCap.step}
+              value={zoom}
+              onChange={(e) => setZoom(Number(e.target.value))}
+              aria-label="ซูมกล้อง"
+              className="h-11 min-w-0 flex-1 accent-[#e50914]"
+            />
           </div>
         )}
 
