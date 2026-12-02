@@ -8,12 +8,16 @@ const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600
 // ต้องตรงกับ EMP_CODE_LENGTH ใน lib/tickets.ts (จำนวนหลักสูงสุด / รหัสสั้นกว่านี้ช่องหน้าแสดง x)
 const EMP_LEN = 7;
 const SHOW_MAX = 120; // จำนวนตั๋วสูงสุดที่วาดหล่นในโหล (ตัวเลข "เหลือ ... ใบ" นับจริงทั้งหมด)
+const DROP_MAX = 30; // ตั๋วใหม่ที่เล่นแอนิเมชันหล่นพร้อมกันได้สูงสุดกี่ใบ (เกินนี้แสดงเลยไม่เล่นแอนิเมชัน ประหยัดทรัพยากร)
 const JAR_COLS = 7; // จำนวนตั๋วต่อ 1 ชั้นในโหล
 const JAR_ROW_MAX = 5; // ระยะห่างชั้นสูงสุด (% ของความสูงโหล) ตอนตั๋วน้อย
 const JAR_FILL = 20; // ตอนตั๋วเยอะ กองจะสูงถึงกี่ % ของโหล (กองอยู่ก้นโหล)
 const TICKET_W = 13; // ความกว้างตั๋ว (% ของความกว้างโหล)
 const FIRST_STOP_MS = 2000; // ตัวเลขสปินกี่ ms (นับจากกดเริ่ม) ก่อนหยุดหลักแรก
 const ZOOM_CENTER_Y = 0.6; // ตอนซูม ตัวเลขอยู่สูงจากบนจอกี่ส่วน (0.5 = กลางจอ / มากกว่า = ตัวตู้ต่ำลง)
+const ZOOM_IN_MS = 1100; // ซูมเข้าหาตัวเลขตอนกดสุ่ม ใช้เวลากี่ ms (ความเร็วเดิม) + ฉากมืดขึ้นตามนี้
+const ZOOM_OUT_MS = 2600; // ซูมกลับตำแหน่งเดิมหลังผลออก ใช้เวลากี่ ms (ยิ่งมากยิ่งช้า/นุ่ม)
+const ZOOM_OUT_DELAY_MS = 900; // ผลออกแล้วรอกี่ ms ก่อนเริ่มซูมกลับ
 const STEP_MS = 1000; // ระยะห่างระหว่างการหยุดแต่ละหลัก (รอ 1 วิก่อนแสดงเลขถัดไป)
 const POLL_MS = 3000; // รีเฟรชโหลสด: ตั๋วที่ admin เพิ่งอนุมัติจะหล่นเข้าโหลเอง
 const TOAST_MS = 3500; // ป้าย "+N ใบใหม่" แสดงกี่ ms ก่อนเริ่มจางหาย
@@ -27,6 +31,7 @@ const STRIP = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]; // �
 
 const MAX_BATCH = 20; // สุ่มทีเดียวได้สูงสุดกี่คน (ต้องตรงกับ MAX_BATCH ใน app/api/spin/route.ts)
 const BATCH_SPIN_MS = 4500; // โหมดสุ่มหลายคน: เครื่องทำงานกี่ ms (นับจากกดเริ่ม) แล้ว "ตู้ม" ออกพร้อมกัน
+const BATCH_DENSE_MIN = 7; // ผู้ถูกรางวัลตั้งแต่กี่คนขึ้นไป ให้จัดตารางพอดีหน้าจอ (ไม่เลื่อน)
 
 // ไฟรั่วออกจากตัวตู้ตอนสุ่ม (l/t = ตำแหน่ง %, r = หมุนองศา, d = หน่วงวินาที, u = ความเร็วกะพริบวินาที)
 const BOLTS = [
@@ -350,7 +355,7 @@ export default function SpinPage() {
   const [winnerClosing, setWinnerClosing] = useState(false); // กำลังเล่นแอนิเมชันเลื่อนการ์ดผู้ถูกรางวัลลง
   const [hammer, setHammer] = useState(false);
   const [quake, setQuake] = useState(false);
-  const [zoom, setZoom] = useState(false); // ซูมเข้าหาตัวเลขตอนสุ่ม
+  const [zoom, setZoom] = useState(false); // ซูมเข้าหาตัวเลขตอนสุ่ม (ฉากมืดผูกกับค่านี้ด้วย)
   const [zoomT, setZoomT] = useState({ x: 0, y: 0, ox: 50, oy: 36 }); // ตำแหน่งเลื่อนตัวเลขเข้ากลางจอ + จุดซูม
   const [batch, setBatch] = useState(1); // สุ่มทีเดียวกี่คน (ตั้งค่าที่ปุ่มเฟืองข้างปุ่มเริ่มสุ่ม)
   const [showSettings, setShowSettings] = useState(false);
@@ -376,6 +381,8 @@ export default function SpinPage() {
   // ตั๋วที่อยู่ในโหลตอนเปิดหน้า: หล่นตามจังหวะสุ่ม / ตั๋วที่เพิ่งเข้ามาทีหลังหล่นทันที + เรืองแสง
   const initialRef = useRef<Set<string> | null>(null);
   const knownRef = useRef<Set<string>>(new Set()); // ตั๋วที่เคยเห็นแล้ว (ใช้หาตั๋วใหม่)
+  const dropRef = useRef<Set<string>>(new Set()); // ตั๋วใหม่ที่กำลังเล่นแอนิเมชันหล่น (เล่นจบแล้วถูกลบออก)
+  const settledRef = useRef<Set<string>>(new Set()); // ตั๋วที่แอนิเมชันจบแล้ว: ถอดแอนิเมชันออกให้เหลือตั๋วนิ่ง ๆ (ประหยัดทรัพยากร)
   const toastN = useRef(0);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null); // เริ่มจางหาย
   const toastEndTimer = useRef<ReturnType<typeof setTimeout> | null>(null); // ลบป้ายออกหลังจางจบ
@@ -431,10 +438,12 @@ export default function SpinPage() {
       if (!res.ok) return;
       const data = (await res.json()) as { total: number; pool: PoolTicket[]; winners: Winner[] };
       if (spinningRef.current || seq !== seqRef.current) return;
-      // ตั๋วที่ไม่เคยเห็นมาก่อน = ตั๋วใหม่ (admin เพิ่งอนุมัติ) → โชว์ป้าย +N
+      // ตั๋วที่ไม่เคยเห็นมาก่อน = ตั๋วใหม่ (admin เพิ่งอนุมัติ) → โชว์ป้าย +N + ตั๋วหล่นลงโหลตามจำนวนที่เพิ่ม
       const fresh = data.pool.filter((p) => !knownRef.current.has(p.code));
       if (fresh.length > 0) {
         fresh.forEach((p) => knownRef.current.add(p.code));
+        // เล่นแอนิเมชันหล่นเฉพาะ DROP_MAX ใบล่าสุด (ใบที่เหลือแสดงเลย ไม่เล่นแอนิเมชัน ประหยัดทรัพยากร)
+        fresh.slice(-DROP_MAX).forEach((p) => dropRef.current.add(p.code));
         showToast(fresh.length);
       }
       setPool(data.pool);
@@ -719,6 +728,21 @@ export default function SpinPage() {
     fwRaf.current = requestAnimationFrame(frame);
   }, []);
 
+  // ล้างพลุ/กระดาษทองทันที: หยุดแอนิเมชัน + รีเซ็ต transform ก่อนเคลียร์
+  // (เฟรมสุดท้ายค้างทรานส์ฟอร์มของกระดาษทองไว้ ถ้าเคลียร์โดยไม่รีเซ็ต เศษกระดาษจะค้างบนจอ)
+  function clearFx() {
+    fwActive.current = false;
+    cancelAnimationFrame(fwRaf.current);
+    const cv = canvasRef.current;
+    const ctx = cv?.getContext("2d");
+    if (cv && ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.clearRect(0, 0, cv.width, cv.height);
+    }
+  }
+
   /* ---------- สุ่ม ---------- */
   // เครื่องสะดุ้งแวบเดียว + ไฟรั่ว (level ยิ่งสูงยิ่งแรง)
   function kickMachine(level: number) {
@@ -735,8 +759,8 @@ export default function SpinPage() {
     seqRef.current += 1;
     stopSpin(); // เลขหลักสุดท้ายหยุดแล้ว หยุดเสียงสุ่ม
     setSpinning(false);
-    // ผลออกแล้ว: ค่อย ๆ ซูมกลับเป็นปกติอย่างนุ่มนวล
-    timersRef.current.push(setTimeout(() => setZoom(false), 900));
+    // ผลออกแล้ว: ค่อย ๆ ซูมกลับเป็นปกติอย่างช้า ๆ นุ่มนวล (ความเร็วกำหนดที่ ZOOM_OUT_MS)
+    timersRef.current.push(setTimeout(() => setZoom(false), ZOOM_OUT_DELAY_MS));
     setWinner(w);
     setBatchWin(ws);
     setHiddenCodes(ws.map((x) => x.code)); // ซ่อนแถวไว้ก่อน จนกว่าการ์ดจะลอยมาถึงรายชื่อ
@@ -792,15 +816,13 @@ export default function SpinPage() {
     if (spinning || total === 0) return;
     timersRef.current.forEach(clearTimeout);
     timersRef.current = [];
-    fwActive.current = false;
+    clearFx(); // กดสุ่มซ้ำเร็ว ๆ: พลุ/กระดาษทองรอบก่อนต้องหายหมด
     stopVictory(); // กันเสียงชนะรอบก่อนค้างอยู่
     setWinnerClosing(false);
     setHiddenCodes([]);
     setPopCodes([]);
     setShake(false);
     setShowSettings(false);
-    cancelAnimationFrame(fwRaf.current);
-    canvasRef.current?.getContext("2d")?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
 
     setNote("");
     setWinner(null);
@@ -921,6 +943,8 @@ export default function SpinPage() {
   function pressSpin() {
     if (spinning || hammer || total === 0) return;
     fxRef.current.forEach(clearTimeout);
+    clearFx(); // กดปุ๊บ พลุ/กระดาษทองรอบก่อนหายทันที (ไม่รอค้อนทุบเสร็จ)
+    stopVictory();
     prepareSpin(); // เตรียมไฟล์เสียงตอนผู้ใช้กด (ผ่านนโยบาย autoplay ของเบราว์เซอร์)
     prepareVictory();
     sfx.swing(); // สร้าง/ปลุก AudioContext ตอนผู้ใช้กด + เสียงค้อนเหวี่ยง
@@ -1036,6 +1060,19 @@ export default function SpinPage() {
         : "เริ่มสุ่ม";
   const btnLabel = total === 0 ? "โหลว่างเปล่า" : spinLabel;
   const latest = winners[0] ?? null; // ผู้ถูกรางวัลล่าสุด (แสดงบนตู้หลังปิดการ์ด)
+  const stageMs = zoom ? ZOOM_IN_MS : ZOOM_OUT_MS; // ความเร็วเฟดฉากมืด ให้ตรงกับการซูม
+
+  // ตารางผู้ถูกรางวัลหลายคน: ตั้งแต่ BATCH_DENSE_MIN คนขึ้นไป จัดให้พอดีหน้าจอ ไม่ต้องเลื่อน
+  const bn = batchWin.length;
+  const dense = bn >= BATCH_DENSE_MIN;
+  const gCols = bn <= 12 ? 4 : 5; // จอใหญ่ (20 คน = 5 คอลัมน์ x 4 แถว)
+  const gColsM = bn > 12 ? 3 : 2; // จอเล็ก
+  const gridVars = {
+    "--c": gCols,
+    "--r": Math.max(1, Math.ceil(bn / gCols)),
+    "--cm": gColsM,
+    "--rm": Math.max(1, Math.ceil(bn / gColsM)),
+  } as CSSProperties;
 
   return (
     <div className={`${shell} pd-room flex flex-col lg:h-screen lg:overflow-hidden`}>
@@ -1130,6 +1167,21 @@ export default function SpinPage() {
         @keyframes pdBokeh {
           from { transform: scale(0.88); }
           to { transform: scale(1.12); }
+        }
+
+        /* ===== ฉากตอนสุ่ม: พื้นหลังมืดจาง ๆ ให้ตู้เด่น (อยู่หลังตัวตู้ คลิกทะลุได้) ===== */
+        .pd-stage {
+          position: fixed;
+          inset: 0;
+          z-index: 5;
+          overflow: hidden;
+          pointer-events: none;
+          will-change: opacity;
+        }
+        .pd-stage-dim {
+          position: absolute;
+          inset: 0;
+          background: radial-gradient(ellipse at 50% 58%, rgba(0, 0, 0, 0.38) 0%, rgba(0, 0, 0, 0.74) 100%);
         }
 
         /* ===== สไตล์ 2 มิติ เงาแข็งด้านล่าง: แดง / ทอง / กรมท่า ===== */
@@ -1610,6 +1662,17 @@ export default function SpinPage() {
         }
         .pd-batch-wrap { animation: pdSlideUp 0.8s cubic-bezier(0.22, 0.9, 0.3, 1) both; }
         .pd-batch-wrap.pd-card-out { animation: pdCardFly 0.95s ease-in-out forwards; }
+        /* ตารางผู้ถูกรางวัลหลายคนแบบพอดีหน้าจอ: แถว/คอลัมน์แบ่งเท่า ๆ กัน ไม่เลื่อน */
+        .pd-batch-grid {
+          grid-template-columns: repeat(var(--cm), minmax(0, 1fr));
+          grid-template-rows: repeat(var(--rm), minmax(0, 1fr));
+        }
+        @media (min-width: 640px) {
+          .pd-batch-grid {
+            grid-template-columns: repeat(var(--c), minmax(0, 1fr));
+            grid-template-rows: repeat(var(--r), minmax(0, 1fr));
+          }
+        }
         /* ไฟรั่วออกจากตัวตู้ (กะพริบแบบสุ่มจังหวะ) */
         @keyframes pdZap {
           0%, 100% { opacity: 0; }
@@ -1687,6 +1750,15 @@ export default function SpinPage() {
         ))}
       </div>
 
+      {/* ===== ฉากตอนสุ่ม: พื้นหลังมืดจาง ๆ ให้ตู้เด่น (ขึ้น/จางตามการซูม) ===== */}
+      <div
+        aria-hidden
+        className="pd-stage"
+        style={{ opacity: zoom ? 1 : 0, transition: `opacity ${stageMs}ms ease-in-out` }}
+      >
+        <div className="pd-stage-dim" />
+      </div>
+
       {goldFlash && <div aria-hidden className={`pd-wash ${winnerClosing ? "pd-wash-out" : ""}`} />}
 
       {/* แสงวาบ + วงคลื่นระเบิดตอนผลออก (เล่นครั้งเดียวตอนขึ้น) */}
@@ -1723,7 +1795,11 @@ export default function SpinPage() {
                   ? `translate(${zoomT.x}px, ${zoomT.y}px) perspective(1300px) rotateY(10deg) scale(1.45)`
                   : "translate(0px, 0px) perspective(1300px) rotateY(17deg) scale(1)",
                 transformOrigin: `${zoomT.ox}% ${zoomT.oy}%`,
-                transition: "transform 1.1s cubic-bezier(0.22, 0.8, 0.24, 1)",
+                // ซูมเข้าด้วยความเร็วเดิม / ซูมกลับตำแหน่งเดิมช้าและนุ่มนวล (ease-in-out)
+                transition: zoom
+                  ? `transform ${ZOOM_IN_MS}ms cubic-bezier(0.22, 0.8, 0.24, 1)`
+                  : `transform ${ZOOM_OUT_MS}ms cubic-bezier(0.45, 0.05, 0.25, 1)`,
+                willChange: "transform",
               }}
             >
               <section
@@ -2137,8 +2213,14 @@ export default function SpinPage() {
             </div>
           </div>
 
-          {/* ===== คอลัมน์ขวา: โหลตั๋ว + ประวัติ ===== */}
-          <div className="flex min-w-0 flex-col gap-6 lg:min-h-0">
+          {/* ===== คอลัมน์ขวา: โหลตั๋ว + ประวัติ (หรี่ลงตอนสุ่ม ให้ตู้เด่นขึ้น) ===== */}
+          <div
+            className="flex min-w-0 flex-col gap-6 lg:min-h-0"
+            style={{
+              filter: zoom ? "brightness(0.35)" : "none",
+              transition: `filter ${stageMs}ms ease-in-out`,
+            }}
+          >
             {/* ===== โหลตั๋ว ===== */}
             <section aria-label="โหลตั๋ว Lucky Draw" className="flex flex-none flex-col items-center">
               <div className="pd-gold h-4 w-40 rounded-t-xl sm:w-52" />
@@ -2149,15 +2231,27 @@ export default function SpinPage() {
                 >
                   {shown.map((t, idx) => {
                     const s = ticketStyle(t.code, idx, shown.length);
-                    // ตั๋วที่อยู่ตั้งแต่เปิดหน้า: หล่นตามจังหวะสุ่ม / ตั๋วที่เพิ่งเข้าโหล (admin เพิ่งอนุมัติ): หล่นทันที + เรืองแสง
-                    const isNew = initialRef.current ? !initialRef.current.has(t.code) : false;
+                    // ตั๋วที่เพิ่งเข้าโหล (admin เพิ่งอนุมัติ): หล่นทันที + เรืองแสง แล้วถอดแอนิเมชันออกเมื่อจบ (ประหยัดทรัพยากร)
+                    // ตั๋วที่อยู่ตั้งแต่เปิดหน้า: หล่นตามจังหวะสุ่ม แล้วถอดแอนิเมชันออกเมื่อจบเช่นกัน
+                    const settled = settledRef.current.has(t.code);
+                    const isNew = !settled && dropRef.current.has(t.code);
                     const delay = isNew ? 0 : s.delay;
-                    const anim = `pdDrop ${s.dur}s cubic-bezier(.3,1.2,.5,1) ${delay}s both${
-                      isNew ? ", pdNewGlow 1.8s ease-out 0s both" : ""
-                    }`;
+                    const anim = settled
+                      ? "none"
+                      : `pdDrop ${s.dur}s cubic-bezier(.3,1.2,.5,1) ${delay}s both${
+                          isNew ? ", pdNewGlow 1.8s ease-out 0s both" : ""
+                        }`;
                     return (
                       <div
                         key={t.code}
+                        onAnimationEnd={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          // ตั๋วใหม่จบที่แอนิเมชันเรืองแสง (ยาวกว่า) / ตั๋วเดิมจบที่แอนิเมชันหล่น
+                          if (e.animationName !== (isNew ? "pdNewGlow" : "pdDrop")) return;
+                          settledRef.current.add(t.code);
+                          dropRef.current.delete(t.code);
+                          e.currentTarget.style.animation = "none";
+                        }}
                         className="pd-ticket absolute flex flex-col items-center justify-center font-bold leading-none"
                         style={
                           {
@@ -2167,6 +2261,7 @@ export default function SpinPage() {
                             aspectRatio: "56 / 36",
                             fontSize: "2cqw",
                             "--rot": `${s.rot}deg`,
+                            transform: `rotate(${s.rot}deg)`, // ท่านิ่งหลังถอดแอนิเมชัน
                             animation: anim,
                             // ตั๋วเพิ่ม/ลด ตำแหน่งจะค่อย ๆ เลื่อนจัดกองใหม่อย่างนุ่มนวล
                             transition: "left 0.6s ease, bottom 0.6s ease",
@@ -2268,17 +2363,17 @@ export default function SpinPage() {
       </main>
 
       {/* ===== ผู้ถูกรางวัล (การ์ดลอยเหนือหน้า เลื่อนขึ้นจากด้านล่าง กด Space หรือปุ่มปิดแล้วเลื่อนลง) ===== */}
-      {winner && !spinning && batchWin.length > 1 && (
+      {winner && !spinning && bn > 1 && (
         <section
           ref={winnerCardRef}
           aria-label="ผู้ถูกรางวัลทั้งหมด"
-          className={`pd-batch-wrap fixed inset-x-3 bottom-4 z-[46] mx-auto max-w-6xl sm:bottom-6 ${
-            winnerClosing ? "pd-card-out" : ""
-          }`}
+          className={`pd-batch-wrap fixed inset-x-3 z-[46] mx-auto ${
+            dense ? "top-3 bottom-3 flex max-w-[1800px] flex-col" : "bottom-4 max-w-6xl sm:bottom-6"
+          } ${winnerClosing ? "pd-card-out" : ""}`}
         >
-          <div className="mb-2 flex items-center justify-between gap-3 px-2">
+          <div className="mb-2 flex flex-none items-center justify-between gap-3 px-2">
             <p className="text-lg font-extrabold tracking-widest text-[#ffe27a] [text-shadow:0_2px_6px_rgba(0,0,0,0.7)] sm:text-2xl">
-              ยินดีด้วย! ผู้ถูกรางวัล {batchWin.length} คน
+              ยินดีด้วย! ผู้ถูกรางวัล {bn} คน
             </p>
             <button
               type="button"
@@ -2289,42 +2384,79 @@ export default function SpinPage() {
               ปิด (Space)
             </button>
           </div>
-          <div
-            className={`pd-noscroll grid max-h-[78vh] gap-3 overflow-y-auto p-1 ${
-              batchWin.length === 2 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
-            }`}
-          >
-            {batchWin.map((b, i) => (
-              <div
-                key={b.code}
-                className="pd-gold-card relative min-w-0 rounded-[1.3rem] px-4 pb-4 pt-3 shadow-[0_6px_0_rgba(0,0,0,0.35)] [text-shadow:0_1px_0_rgba(255,255,255,0.45)]"
-              >
-                <span className="absolute left-3 top-3 flex h-7 w-7 items-center justify-center rounded-full bg-[#5a3500] text-sm font-extrabold text-[#ffe27a]">
-                  {i + 1}
-                </span>
-                <p className="text-center text-xs font-extrabold tracking-widest text-[#7a4b00]">ผู้ถูกรางวัล</p>
-                <div className="mt-2 flex items-center gap-4">
-                  <WinnerAvatar w={b} className="h-20 w-20 flex-none text-4xl ring-4 ring-white/80 sm:h-24 sm:w-24 sm:text-5xl" />
-                  <div className="min-w-0 flex-1 text-left">
-                    <p className="break-words text-xl font-extrabold leading-tight text-[#5a3500] sm:text-2xl">{b.name}</p>
-                    {(b.company || b.department) && (
-                      <p className="mt-1 break-words text-sm font-bold text-[#7a4b00]">
-                        {[b.company, b.department].filter(Boolean).join(" · ")}
+
+          {dense ? (
+            /* 7+ คน: ตารางพอดีหน้าจอ ไม่เลื่อน (การ์ดย่อขนาดตามพื้นที่ด้วยหน่วย cqh/cqw) */
+            <div className="pd-batch-grid grid min-h-0 flex-1 gap-2 overflow-hidden p-1 sm:gap-3" style={gridVars}>
+              {batchWin.map((b, i) => (
+                <div
+                  key={b.code}
+                  className="pd-gold-card relative min-h-0 min-w-0 overflow-hidden rounded-xl shadow-[0_4px_0_rgba(0,0,0,0.35)] [text-shadow:0_1px_0_rgba(255,255,255,0.45)]"
+                  style={{ containerType: "size" }}
+                >
+                  <span className="absolute left-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#5a3500] text-[10px] font-extrabold leading-none text-[#ffe27a] sm:h-6 sm:w-6 sm:text-xs">
+                    {i + 1}
+                  </span>
+                  <div className="flex h-full items-center gap-[3cqw] px-[4cqw]">
+                    <WinnerAvatar
+                      w={b}
+                      className="h-[min(62cqh,34cqw)] w-[min(62cqh,34cqw)] text-[length:min(30cqh,16cqw)] ring-2 ring-white/80"
+                    />
+                    <div className="min-w-0 flex-1 text-left">
+                      <p className="line-clamp-2 break-words text-[length:min(13cqh,7.5cqw)] font-extrabold leading-tight text-[#5a3500]">
+                        {b.name}
                       </p>
-                    )}
-                    <p className="mt-1 text-sm font-semibold text-[#7a4b00]">
-                      รหัสพนักงาน <span className="font-mono font-extrabold text-[#5a3500]">{b.empCode}</span>
-                    </p>
-                    <p className="mt-0.5 break-all font-mono text-[10px] text-[#7a4b00]/70">{b.code}</p>
+                      {(b.company || b.department) && (
+                        <p className="mt-[1cqh] truncate text-[length:min(8cqh,4.5cqw)] font-bold text-[#7a4b00]">
+                          {[b.company, b.department].filter(Boolean).join(" · ")}
+                        </p>
+                      )}
+                      <p className="mt-[1cqh] truncate font-mono text-[length:min(9cqh,5cqw)] font-extrabold text-[#5a3500]">
+                        {b.empCode}
+                      </p>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div
+              className={`pd-noscroll grid max-h-[78vh] gap-3 overflow-y-auto p-1 ${
+                bn === 2 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+              }`}
+            >
+              {batchWin.map((b, i) => (
+                <div
+                  key={b.code}
+                  className="pd-gold-card relative min-w-0 rounded-[1.3rem] px-4 pb-4 pt-3 shadow-[0_6px_0_rgba(0,0,0,0.35)] [text-shadow:0_1px_0_rgba(255,255,255,0.45)]"
+                >
+                  <span className="absolute left-3 top-3 flex h-7 w-7 items-center justify-center rounded-full bg-[#5a3500] text-sm font-extrabold text-[#ffe27a]">
+                    {i + 1}
+                  </span>
+                  <p className="text-center text-xs font-extrabold tracking-widest text-[#7a4b00]">ผู้ถูกรางวัล</p>
+                  <div className="mt-2 flex items-center gap-4">
+                    <WinnerAvatar w={b} className="h-20 w-20 flex-none text-4xl ring-4 ring-white/80 sm:h-24 sm:w-24 sm:text-5xl" />
+                    <div className="min-w-0 flex-1 text-left">
+                      <p className="break-words text-xl font-extrabold leading-tight text-[#5a3500] sm:text-2xl">{b.name}</p>
+                      {(b.company || b.department) && (
+                        <p className="mt-1 break-words text-sm font-bold text-[#7a4b00]">
+                          {[b.company, b.department].filter(Boolean).join(" · ")}
+                        </p>
+                      )}
+                      <p className="mt-1 text-sm font-semibold text-[#7a4b00]">
+                        รหัสพนักงาน <span className="font-mono font-extrabold text-[#5a3500]">{b.empCode}</span>
+                      </p>
+                      <p className="mt-0.5 break-all font-mono text-[10px] text-[#7a4b00]/70">{b.code}</p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
-      {winner && !spinning && batchWin.length <= 1 && (
+      {winner && !spinning && bn <= 1 && (
         <section
           ref={winnerCardRef}
           aria-label="ผู้ถูกรางวัล"
