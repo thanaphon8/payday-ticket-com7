@@ -18,7 +18,7 @@ type ScanResult = {
   price?: number;
   msg?: string;
 };
-type HistoryRow = { code: string; result: ResultKind; name?: string; at: string };
+type HistoryRow = { code: string; result: ResultKind; name?: string; at: string; price?: number; undone?: boolean };
 
 type BarcodeDetectorLike = { detect: (src: CanvasImageSource) => Promise<{ rawValue: string }[]> };
 type BarcodeDetectorCtor = {
@@ -80,6 +80,8 @@ export default function TicketScanPage() {
 
   const [result, setResult] = useState<ScanResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [undoBusy, setUndoBusy] = useState(false); // กำลังคืนตั๋ว
+  const [undoErr, setUndoErr] = useState(""); // ข้อผิดพลาดตอนคืนตั๋ว (แสดงในหน้าผล)
   const [note, setNote] = useState("");
   const [camOn, setCamOn] = useState(true); // ปุ่มเปิด/ปิดกล้อง
   const [camKey, setCamKey] = useState(0); // เพิ่มค่าเพื่อรีสตาร์ทกล้อง (กล้องหลุด/กลับมาจากพื้นหลัง)
@@ -119,6 +121,7 @@ export default function TicketScanPage() {
   const dismiss = useCallback(() => {
     lastRef.current.at = Date.now(); // เริ่มนับ cooldown ใหม่จากตอนปิด
     pendRef.current = { code: "", count: 0, at: 0 };
+    setUndoErr("");
     showResult(null);
   }, [showResult]);
 
@@ -160,13 +163,16 @@ export default function TicketScanPage() {
           price: data.price,
           msg: data.msg,
         };
+        setUndoErr("");
         showResult(r);
         tone(r.result === "ok");
         if (r.result === "ok") {
           setOkCount((n) => n + 1);
           setOkAmount((a) => a + (r.price ?? 0));
         }
-        setHistory((h) => [{ code: r.code, result: r.result, name: r.name, at: new Date().toISOString() }, ...h].slice(0, 8));
+        setHistory((h) =>
+          [{ code: r.code, result: r.result, name: r.name, at: new Date().toISOString(), price: r.price }, ...h].slice(0, 8),
+        );
       } catch {
         lastRef.current = { code: "", at: 0 };
         setNote("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง");
@@ -178,6 +184,61 @@ export default function TicketScanPage() {
     [showResult],
   );
   scanRef.current = submit;
+
+  // คืนตั๋วที่ซุ้มนี้ยิงไปแล้ว: ตั๋วกลับเป็น "ยังไม่ใช้" ฝั่งผู้ใช้ (ใช้จากหน้าผลและรายการยิงล่าสุด)
+  async function undo(code: string) {
+    if (undoBusy || busyRef.current) return;
+    if (!window.confirm(`คืนตั๋ว ${code} ใช่ไหม?\nตั๋วจะกลับเป็นยังไม่ใช้`)) return;
+    setUndoBusy(true);
+    setUndoErr("");
+    setNote("");
+    const fail = (msg: string) => {
+      setUndoErr(msg);
+      if (!resultRef.current) setNote(msg);
+    };
+    try {
+      const res = await fetch("/api/ticket/undo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      if (res.status === 401) {
+        setGate("locked");
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as { result?: string; price?: number; msg?: string; error?: string };
+      if (!res.ok || data.result !== "undone") {
+        fail(data.msg ?? data.error ?? "คืนตั๋วไม่สำเร็จ ลองใหม่อีกครั้ง");
+        return;
+      }
+      const price = typeof data.price === "number" ? data.price : 0;
+      setOkCount((n) => Math.max(0, n - 1));
+      setOkAmount((a) => Math.max(0, a - price));
+      setHistory((h) => {
+        let done = false;
+        return h.map((row) => {
+          if (!done && row.code === code && row.result === "ok" && !row.undone) {
+            done = true;
+            return { ...row, undone: true };
+          }
+          return row;
+        });
+      });
+      // ให้ยิงใบนี้ซ้ำได้ทันที
+      lastRef.current = { code: "", at: 0 };
+      pendRef.current = { code: "", count: 0, at: 0 };
+      if (resultRef.current?.code === code) showResult(null);
+      try {
+        navigator.vibrate?.(60);
+      } catch {
+        /* ไม่รองรับการสั่น ข้ามได้ */
+      }
+    } catch {
+      fail("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง");
+    } finally {
+      setUndoBusy(false);
+    }
+  }
 
   // ค่าที่กล้องอ่านได้: กรองรูปแบบรหัส + ต้องอ่านได้ค่าเดิมติดกัน CONFIRM_READS ครั้งก่อนส่ง
   const onCamRead = useCallback((raw: string) => {
@@ -385,6 +446,7 @@ export default function TicketScanPage() {
   async function lock() {
     await fetch("/api/ticket/login", { method: "DELETE" }).catch(() => {});
     showResult(null);
+    setUndoErr("");
     setHistory([]);
     setOkCount(0);
     setOkAmount(0);
@@ -576,13 +638,32 @@ export default function TicketScanPage() {
                     <p className="truncate font-mono text-xs font-bold">{h.code}</p>
                     <p className="truncate text-xs text-white/50">{h.name ?? "-"}</p>
                   </div>
-                  <span
-                    className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold ${
-                      h.result === "ok" ? "bg-green-600 text-white" : h.result === "wrong_type" ? "bg-amber-500 text-black" : "bg-red-600 text-white"
-                    }`}
-                  >
-                    {META[h.result].title}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {h.result === "ok" && !h.undone && (
+                      <button
+                        type="button"
+                        onClick={() => undo(h.code)}
+                        disabled={undoBusy || busy}
+                        aria-label={`คืนตั๋ว ${h.code}`}
+                        className="min-h-9 rounded-full border border-white/40 px-3 py-1 text-xs font-bold disabled:opacity-50"
+                      >
+                        คืนตั๋ว
+                      </button>
+                    )}
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-bold ${
+                        h.undone
+                          ? "bg-white/20 text-white"
+                          : h.result === "ok"
+                            ? "bg-green-600 text-white"
+                            : h.result === "wrong_type"
+                              ? "bg-amber-500 text-black"
+                              : "bg-red-600 text-white"
+                      }`}
+                    >
+                      {h.undone ? "คืนแล้ว" : META[h.result].title}
+                    </span>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -623,14 +704,30 @@ export default function TicketScanPage() {
               {result.usedByName ? ` ที่ ${result.usedByName}` : ""}
             </p>
           )}
+          {undoErr && (
+            <p role="alert" className="mt-4 rounded-xl bg-black/40 px-4 py-2 text-sm font-semibold">
+              {undoErr}
+            </p>
+          )}
           <button
             type="button"
             onClick={dismiss}
             autoFocus
-            className="mt-8 min-h-14 w-full max-w-xs rounded-full bg-white px-8 py-3 text-lg font-bold text-black"
+            disabled={undoBusy}
+            className="mt-8 min-h-14 w-full max-w-xs rounded-full bg-white px-8 py-3 text-lg font-bold text-black disabled:opacity-60"
           >
             {result.result === "ok" ? "ยืนยัน" : "สแกนต่อ"}
           </button>
+          {result.result === "ok" && (
+            <button
+              type="button"
+              onClick={() => undo(result.code)}
+              disabled={undoBusy}
+              className="mt-3 min-h-12 w-full max-w-xs rounded-full border-2 border-white px-8 py-2.5 text-base font-bold text-white disabled:opacity-60"
+            >
+              {undoBusy ? "กำลังคืนตั๋ว..." : "คืนตั๋ว"}
+            </button>
+          )}
         </div>
       )}
     </div>
