@@ -468,6 +468,7 @@ export default function GamePage() {
   const [moving, setMoving] = useState<Set<string>>(new Set());
   const [modes, setModes] = useState<Record<string, "run" | "wheelie">>({}); // สุ่มท่าวิ่งของแต่ละซุ้มทุกครั้งที่ยอดเพิ่ม
   const [targetStr, setTargetStr] = useState("");
+  const [luckTotal, setLuckTotal] = useState<number | null>(null); // ยอดขายตั๋ว luckdraw ทั้งหมด (จาก /api/admin/summary)
   const fetching = useRef(false);
   const prev = useRef<Map<string, number> | null>(null);
   const timers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -476,7 +477,10 @@ export default function GamePage() {
     if (fetching.current) return;
     fetching.current = true;
     try {
-      const res = await fetch("/api/admin/scans", { cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      const [res, sRes] = await Promise.all([
+        fetch("/api/admin/scans", { cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }),
+        fetch("/api/admin/summary", { cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }).catch(() => null),
+      ]);
       if (res.status === 401 || res.status === 403) {
         setGate("locked");
         return;
@@ -514,6 +518,13 @@ export default function GamePage() {
         }
       }
       prev.current = new Map(list.map((b) => [b.id, b.amount]));
+
+      if (sRes && sRes.ok) {
+        try {
+          const summary = (await sRes.json()) as { total?: { amount?: number } };
+          setLuckTotal(Number(summary.total?.amount) || 0);
+        } catch {}
+      }
 
       setBooths(list);
       setGate("ok");
@@ -604,6 +615,7 @@ export default function GamePage() {
   const view = useMemo(() => {
     const list = makeTeams(booths ?? []);
     const max = list.reduce((m, b) => Math.max(m, b.amount), 0);
+    const total = (booths ?? []).reduce((sum, b) => sum + b.amount, 0); // ยอดรวมของทุกซุ้ม
     const sorted = [...list].sort((a, b) => b.amount - a.amount);
     const rankOf = (b: Booth) => sorted.findIndex((s) => s.amount === b.amount) + 1;
     const leaderId = max > 0 ? sorted[0].id : null;
@@ -619,8 +631,11 @@ export default function GamePage() {
       const boosted = second + lead * LEAD_BOOST + LEAD_PAD;
       return Math.max(raw, Math.min(LEAD_MAX, boosted));
     };
-    return { list, sorted, rankOf, leaderId, winner, progress, goal };
+    return { list, sorted, rankOf, leaderId, winner, progress, goal, total };
   }, [booths, target]);
+
+  const shownTotal = useCountUp(view.total);
+  const shownLuck = useCountUp(luckTotal ?? 0);
 
   const shell = `min-h-screen overflow-x-clip bg-[#0b0a12] text-white [color-scheme:dark] ${appFont.className}`;
 
@@ -770,7 +785,7 @@ export default function GamePage() {
       `}</style>
 
       <div className="pg-stage relative h-screen w-screen overflow-hidden" style={{ containerType: "size" }}>
-        <h1 className="sr-only">แข่งยอดขายซุ้ม</h1>
+        <h1 className="sr-only">ยอดขายทั้งหมด</h1>
 
         <Scene />
         <div aria-hidden className="pg-ground" />
@@ -792,8 +807,14 @@ export default function GamePage() {
           <header className="flex shrink-0 flex-col items-center" style={{ gap: "1.2cqh", padding: "0 3cqw" }}>
             <div className="pg-sign-wrap">
               <div className="pg-sign" style={{ padding: "1cqmin 9cqmin" }}>
-                <div className="whitespace-nowrap font-extrabold text-white" style={{ fontSize: "6cqmin", lineHeight: 1.25, letterSpacing: "0.02em", textShadow: "0 0.5cqmin 0 #a3260a, 0 0.9cqmin 0 rgba(120,20,0,0.35)" }}>
-                  แข่งยอดขายซุ้ม
+                <div className="whitespace-nowrap font-extrabold text-white" style={{ fontSize: "4.4cqmin", lineHeight: 1.25, letterSpacing: "0.02em", textShadow: "0 0.5cqmin 0 #a3260a, 0 0.9cqmin 0 rgba(120,20,0,0.35)" }}>
+                  ยอดขายทั้งหมด <span style={{ fontVariantNumeric: "tabular-nums" }}>฿{baht(shownTotal)}</span>
+                  {luckTotal !== null && (
+                    <>
+                      <span style={{ opacity: 0.5, margin: "0 1.6cqmin" }}>|</span>
+                      ตั๋ว Luckdraw <span style={{ fontVariantNumeric: "tabular-nums" }}>฿{baht(shownLuck)}</span>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
