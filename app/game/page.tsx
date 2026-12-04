@@ -7,8 +7,11 @@ const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600
 
 const POLL_MS = 5000; // ดึงยอดสดทุกกี่ ms
 const FETCH_TIMEOUT_MS = 10000;
-const MOVE_MS = 2600; // รถ "วิ่ง" (ล้อหมุน ถนนเลื่อน) นานกี่ ms หลังยอดเพิ่ม
+const MOVE_MS = 2600; // รถ "วิ่ง" (ล้อหมุน) นานกี่ ms หลังยอดเพิ่ม
 const TARGET_KEY = "pd-game-target";
+const LEAD_BOOST = 2.5; // ขยายระยะห่างของอันดับ 1 จากอันดับ 2 (เท่าของระยะห่างจริง)
+const LEAD_PAD = 0.04; // ระยะห่างขั้นต่ำที่เพิ่มให้อันดับ 1 (สัดส่วนของถนน) เมื่อยอดนำจริง
+const LEAD_MAX = 0.97; // อันดับ 1 ที่ยังไม่ถึงเส้นชัย ไม่วิ่งเกินจุดนี้ (กันดูเหมือนชนะแล้ว)
 
 type Gate = "loading" | "ok" | "locked";
 type Booth = { id: string; name: string; amount: number; ids?: string[]; members?: string[] };
@@ -73,8 +76,8 @@ function useCountUp(target: number, ms = 1400) {
   return val;
 }
 
-// หัวที่ใช้รูปเฉพาะ (index ทีม -> path) 4 = นินจาเทอร์โบ, 5 = ลมกรดน้อย
-const HEAD_OVERRIDE: Record<number, string> = { 4: "/img/h2.png", 5: "/img/h1.PNG" };
+const HEAD_COUNT = 7; // รูปหัว public/img/h1.PNG - h7.PNG
+const headSrc = (idx: number) => `/img/h${(idx % HEAD_COUNT) + 1}.PNG`; // รูปหน้าประจำรถ
 
 const HEAD_LEFT = 22; // ตำแหน่งหัวคนขับ (% จากซ้ายของตัวรถ)
 
@@ -202,7 +205,18 @@ function CarBody({ kind, color }: { kind: CarKind; color: string }) {
   );
 }
 
-function Car({ idx, kind, color, fallback, moving }: { idx: number; kind: CarKind; color: string; fallback: string; moving: boolean }) {
+// เป้าอัตโนมัติ (ตอนไม่ตั้งเส้นชัย) ปัดขึ้นเป็นขั้น 10k / 25k / 50k / 100k / 250k ... ให้คันที่ 1 ไม่ชนเส้นชัยทันที
+function autoGoal(max: number) {
+  const base = [10000, 25000, 50000];
+  for (let mult = 1; ; mult *= 10) {
+    for (const b of base) {
+      const g = b * mult;
+      if (max <= g * 0.9) return g;
+    }
+  }
+}
+
+function Car({ idx, kind, color, fallback, moving, wheelie }: { idx: number; kind: CarKind; color: string; fallback: string; moving: boolean; wheelie: boolean }) {
   const [broken, setBroken] = useState(false);
   return (
     <div className="relative h-full" style={{ aspectRatio: "120 / 74" }}>
@@ -213,7 +227,8 @@ function Car({ idx, kind, color, fallback, moving }: { idx: number; kind: CarKin
         </>
       )}
       <div className={`absolute inset-0 ${moving ? "pg-bob" : ""}`}>
-        {/* หัวคน (รูป png ใน public/img/p1.png - p7.png) โยกไปมา คันละจังหวะไม่เท่ากัน */}
+       <div className={`absolute inset-0 ${moving && wheelie ? "pg-wheelie" : ""}`} style={{ transformOrigin: "25% 88%" }}>
+        {/* หัวคน (รูปใน public/img/h1.PNG - h7.PNG) โยกไปมา คันละจังหวะไม่เท่ากัน */}
         <div
           className="pg-sway absolute"
           style={{
@@ -234,7 +249,7 @@ function Car({ idx, kind, color, fallback, moving }: { idx: number; kind: CarKin
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
             <img
-              src={HEAD_OVERRIDE[idx] ?? `/img/p${(idx % 7) + 1}.png`}
+              src={headSrc(idx)}
               alt=""
               draggable={false}
               onError={() => setBroken(true)}
@@ -267,6 +282,7 @@ function Car({ idx, kind, color, fallback, moving }: { idx: number; kind: CarKin
             </g>
           ))}
         </svg>
+       </div>
       </div>
     </div>
   );
@@ -312,28 +328,48 @@ function Scene() {
   );
 }
 
-const ROWS = 7; // จำนวนแถวซ้อนลึกบนถนนเส้นเดียว (กันตัวทับกันสนิท)
+const ROWS = 7; // จำนวนแถวซ้อนลึกบนถนนเส้นเดียว (ตายตัว: รถแต่ละคันอยู่แถว/เลเยอร์เดิมเสมอ ไม่ขยับเมื่อจำนวนทีมเพิ่ม)
 
-function Runner({ idx, total, p, moving, leader, winner }: { idx: number; total: number; p: number; moving: boolean; leader: boolean; winner: boolean }) {
+function Runner({ idx, p, amount, moving, wheelie, leader, winner }: { idx: number; p: number; amount: number; moving: boolean; wheelie: boolean; leader: boolean; winner: boolean }) {
+  const shown = useCountUp(amount);
   const color = COLORS[idx % COLORS.length];
   const rider = ANIMALS[idx % ANIMALS.length];
   const startOff = idx * 3; // จุดสตาร์ทของแต่ละคันขยับไปด้านหน้าเรียงกันไป (%)
   const pct = startOff + Math.max(0, Math.min(1, p)) * (100 - startOff);
-  const rows = Math.max(1, Math.min(ROWS, total));
-  // เรียงแถวต่อเนื่องไปเรื่อย ๆ คันถัดไปอยู่สูงขึ้นทีละนิด (ไม่สลับฟันปลา)
-  const row = idx % rows;
-  const bottom = 4 + (rows > 1 ? (row * 27) / (rows - 1) : 10); // % ของลู่ (แถวล่างสุดอยู่หน้าสุด)
+  // แถวและเลเยอร์ของรถคงที่ตามลำดับคัน (ไม่ขึ้นกับจำนวนทีม และไม่เปลี่ยนตามอันดับ)
+  const row = idx % ROWS;
+  const bottom = 4 + (row * 27) / (ROWS - 1); // % ของลู่ (แถวล่างสุดอยู่หน้าสุด)
   return (
     <div
       className="pg-car absolute"
-      style={{ left: `${pct}%`, transform: `translateX(-${pct}%)`, bottom: `${bottom}%`, height: "36cqh", zIndex: 10 + (rows - row) + (leader || winner ? 20 : 0) }}
+      style={{ left: `${pct}%`, transform: `translateX(-${pct}%)`, bottom: `${bottom}%`, height: "36cqh", zIndex: 10 + (ROWS - row) }}
     >
       {(leader || winner) && (
         <span aria-hidden className="pg-crown absolute select-none" style={{ left: `${HEAD_LEFT + 11}%`, top: "-56%", fontSize: "11.5cqh", lineHeight: 1 }}>
           {winner ? "🏆" : "👑"}
         </span>
       )}
-      <Car idx={idx} kind={CAR_KINDS[idx % CAR_KINDS.length]} color={color} fallback={rider} moving={moving} />
+      <Car idx={idx} kind={CAR_KINDS[idx % CAR_KINDS.length]} color={color} fallback={rider} moving={moving} wheelie={wheelie} />
+      {/* ตัวเลขเงินอยู่ด้านหน้ารถ */}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute select-none whitespace-nowrap font-extrabold text-white"
+        style={{
+          left: "100%",
+          bottom: "18%",
+          marginLeft: "1.2cqh",
+          padding: "0.6cqh 1.6cqh",
+          fontSize: "5cqh",
+          lineHeight: 1.1,
+          background: color,
+          borderRadius: "1.4cqh",
+          boxShadow: "0 0.6cqh 0 rgba(0,0,0,0.35)",
+          textShadow: "0 0.3cqh 0 rgba(0,0,0,0.35)",
+          fontVariantNumeric: "tabular-nums",
+        }}
+      >
+        ฿{baht(shown)}
+      </span>
     </div>
   );
 }
@@ -379,6 +415,7 @@ function StartSign() {
 
 function Chip({ booth, idx, rank }: { booth: Booth; idx: number; rank: number }) {
   const shown = useCountUp(booth.amount);
+  const [broken, setBroken] = useState(false);
   return (
     <div
       className="flex items-center font-bold text-white"
@@ -395,7 +432,19 @@ function Chip({ booth, idx, rank }: { booth: Booth; idx: number; rank: number })
       <span className="flex shrink-0 items-center justify-center rounded-full font-extrabold" style={{ width: "3.6cqmin", height: "3.6cqmin", background: rank === 1 ? "#ffd54a" : "#ffffff", color: rank === 1 ? "#7a3d00" : "#3b2a63", textShadow: "none" }}>
         {rank}
       </span>
-      <span aria-hidden>{ANIMALS[idx % ANIMALS.length]}</span>
+      {broken ? (
+        <span aria-hidden>{ANIMALS[idx % ANIMALS.length]}</span>
+      ) : (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={headSrc(idx)}
+          alt=""
+          draggable={false}
+          onError={() => setBroken(true)}
+          className="shrink-0 select-none"
+          style={{ width: "4.8cqmin", height: "4.8cqmin", objectFit: "contain" }}
+        />
+      )}
       <span className="flex flex-col leading-tight">
         <span className="whitespace-nowrap">{booth.name}</span>
         <span className="whitespace-nowrap font-medium text-white/80" style={{ fontSize: "1.5cqmin" }}>
@@ -417,6 +466,7 @@ export default function GamePage() {
   const [pwBusy, setPwBusy] = useState(false);
   const [booths, setBooths] = useState<Booth[] | null>(null);
   const [moving, setMoving] = useState<Set<string>>(new Set());
+  const [modes, setModes] = useState<Record<string, "run" | "wheelie">>({}); // สุ่มท่าวิ่งของแต่ละซุ้มทุกครั้งที่ยอดเพิ่ม
   const [targetStr, setTargetStr] = useState("");
   const fetching = useRef(false);
   const prev = useRef<Map<string, number> | null>(null);
@@ -446,6 +496,7 @@ export default function GamePage() {
         for (const b of list) {
           if (b.amount > (before.get(b.id) ?? b.amount)) {
             setMoving((m) => new Set(m).add(b.id));
+            setModes((m) => ({ ...m, [b.id]: Math.random() < 0.5 ? "wheelie" : "run" }));
             const old = timers.current.get(b.id);
             if (old) clearTimeout(old);
             timers.current.set(
@@ -557,8 +608,18 @@ export default function GamePage() {
     const rankOf = (b: Booth) => sorted.findIndex((s) => s.amount === b.amount) + 1;
     const leaderId = max > 0 ? sorted[0].id : null;
     const winner = target > 0 ? sorted.find((b) => b.amount >= target) ?? null : null;
-    const progress = (b: Booth) => (target > 0 ? Math.min(1, b.amount / target) : max > 0 ? b.amount / max : 0);
-    return { list, sorted, rankOf, leaderId, winner, progress };
+    const goal = target > 0 ? target : autoGoal(max);
+    const progress = (b: Booth) => {
+      const raw = Math.min(1, b.amount / goal);
+      // อันดับ 1 (ที่ยังไม่ชนะ) วิ่งนำห่างจากอันดับ 2 มากกว่าสัดส่วนจริง ให้เห็นชัดว่านำ
+      if (b.id !== leaderId || winner || sorted.length < 2) return raw;
+      const second = Math.min(1, sorted[1].amount / goal);
+      const lead = raw - second;
+      if (lead <= 0) return raw;
+      const boosted = second + lead * LEAD_BOOST + LEAD_PAD;
+      return Math.max(raw, Math.min(LEAD_MAX, boosted));
+    };
+    return { list, sorted, rankOf, leaderId, winner, progress, goal };
   }, [booths, target]);
 
   const shell = `min-h-screen overflow-x-clip bg-[#0b0a12] text-white [color-scheme:dark] ${appFont.className}`;
@@ -621,7 +682,6 @@ export default function GamePage() {
           0% { transform: rotate(calc(var(--sw, 11deg) * -1)); }
           100% { transform: rotate(var(--sw, 11deg)); }
         }
-        @keyframes pgRoad { to { background-position: -48px 50%, 0 0; } }
         @keyframes pgPuff {
           0% { transform: translate(0, 0) scale(0.4); opacity: 0.8; }
           100% { transform: translate(-260%, -60%) scale(1.5); opacity: 0; }
@@ -634,6 +694,12 @@ export default function GamePage() {
         @keyframes pgFall {
           0% { transform: translateY(-10vh) rotate(0deg); opacity: 1; }
           100% { transform: translateY(110vh) rotate(360deg); opacity: 0.9; }
+        }
+        @keyframes pgWheelie {
+          0% { transform: rotate(0deg); }
+          25% { transform: rotate(-15deg); }
+          75% { transform: rotate(-15deg); }
+          100% { transform: rotate(0deg); }
         }
         @keyframes pgBanner {
           0% { transform: scale(0.95); }
@@ -668,13 +734,13 @@ export default function GamePage() {
           border-top: 0.9cqh solid #ff8a1f;
           background: linear-gradient(90deg, #ffd54a 0 50%, transparent 50%) 0 50% / 48px 7% repeat-x, #2a2d6e;
         }
-        .pg-road-run { animation: pgRoad 0.35s linear infinite; }
         .pg-finish {
           border-radius: 0.6cqh;
           background: repeating-conic-gradient(#14123a 0% 25%, #fff 0% 50%) 0 0 / 1.6cqh 1.6cqh;
         }
         .pg-car { transition: left 2.4s cubic-bezier(0.25, 0.8, 0.25, 1), transform 2.4s cubic-bezier(0.25, 0.8, 0.25, 1); }
         .pg-bob { animation: pgBob 0.28s ease-in-out infinite alternate; }
+        .pg-wheelie { animation: pgWheelie 2s ease-in-out 1; }
         .pg-wheel { animation: pgSpin 0.4s linear infinite; }
         .pg-sway { animation: pgSway 1.2s ease-in-out infinite alternate; }
         .pg-puff {
@@ -698,7 +764,7 @@ export default function GamePage() {
         .pg-banner { animation: pgBanner 0.7s ease-in-out infinite alternate; }
 
         @media (prefers-reduced-motion: reduce) {
-          .pg-twinkle, .pg-road-run, .pg-bob, .pg-wheel, .pg-sway, .pg-puff, .pg-crown, .pg-confetti, .pg-banner { animation: none; }
+          .pg-twinkle, .pg-bob, .pg-wheelie, .pg-wheel, .pg-sway, .pg-puff, .pg-crown, .pg-confetti, .pg-banner { animation: none; }
           .pg-car { transition: none; }
         }
       `}</style>
@@ -732,7 +798,7 @@ export default function GamePage() {
               </div>
             </div>
             <div className="font-bold text-white" style={{ fontSize: "2.4cqmin", padding: "0.4cqmin 2.6cqmin", background: "#1b1470", borderRadius: "1.6cqmin", boxShadow: "0 0.4cqmin 0 rgba(0,0,0,0.35)" }}>
-              {target > 0 ? `เส้นชัย ฿${baht(target)}` : "เส้นชัย: ตามซุ้มที่ 1"}
+              {target > 0 ? `เส้นชัย ฿${baht(target)}` : `เป้าอัตโนมัติ ฿${baht(view.goal)}`}
             </div>
           </header>
 
@@ -742,7 +808,7 @@ export default function GamePage() {
             </div>
           )}
 
-          {/* ลู่แข่ง (ถนนเส้นเดียว ทุกตัววิ่งบนเลนเดียวกัน ใครยอดสูงอยู่ไกลกว่า) */}
+          {/* ลู่แข่ง (ถนนเส้นเดียว ทุกตัววิ่งบนเลนเดียวกัน ใครยอดสูงอยู่ไกลกว่า) ถนนอยู่นิ่ง มีแค่ล้อรถที่หมุน */}
           <div className="relative min-h-0 flex-1" style={{ containerType: "size" }}>
             {view.list.length === 0 ? (
               <p className="pt-10 text-center font-bold text-[#3b2a63]" style={{ fontSize: "3cqmin" }}>
@@ -750,17 +816,18 @@ export default function GamePage() {
               </p>
             ) : (
               <>
-                <div className={`pg-road absolute inset-x-0 ${moving.size > 0 ? "pg-road-run" : ""}`} style={{ top: "40%", bottom: 0, borderRadius: 0 }} />
-                <div className="pg-finish absolute right-0" style={{ top: "38%", bottom: 0, width: "2.4%" }} />
+                <div className="pg-road absolute inset-x-0" style={{ top: "40%", bottom: 0, borderRadius: 0 }} />
+                <div className="pg-finish absolute" style={{ top: "38%", bottom: 0, right: "9%", width: "2.4%" }} />
                 <StartSign />
-                <div className="absolute inset-y-0" style={{ left: "1%", right: "2.4%" }}>
+                <div className="absolute inset-y-0" style={{ left: "1%", right: "11.4%" }}>
                   {view.list.map((b, i) => (
                     <Runner
                       key={b.id}
                       idx={i}
-                      total={view.list.length}
                       p={view.progress(b)}
+                      amount={b.amount}
                       moving={(b.ids ?? [b.id]).some((x) => moving.has(x))}
+                      wheelie={(b.ids ?? [b.id]).some((x) => moving.has(x) && modes[x] === "wheelie")}
                       leader={view.leaderId === b.id && !view.winner}
                       winner={view.winner?.id === b.id}
                     />
@@ -788,7 +855,7 @@ export default function GamePage() {
               inputMode="numeric"
               value={targetStr ? baht(Number(targetStr)) : ""}
               onChange={(e) => changeTarget(e.target.value)}
-              placeholder="ไม่ตั้ง = เทียบกับที่ 1"
+              placeholder="ไม่ตั้ง = เป้าอัตโนมัติ"
               className="w-48 rounded-lg border border-[#3b2a63]/30 bg-white/90 px-3 py-1 text-[#3b2a63] outline-none focus:border-[#3b2a63]"
             />
             {targetStr && (
