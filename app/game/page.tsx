@@ -278,7 +278,10 @@ function useColdWind(ids: string[], enabled: boolean, resetKey: unknown) {
 }
 
 const HEAD_COUNT = 7; // รูปหัว public/img/h1.PNG - h7.PNG
-const headSrc = (idx: number) => `/img/h${(idx % HEAD_COUNT) + 1}.PNG`; // รูปหน้าประจำรถ
+const headSrc = (idx: number) => {
+  const n = (idx % HEAD_COUNT) + 1;
+  return `/img/h${n}.${n === 2 ? "png" : "PNG"}`; // h2 เป็นนามสกุลตัวเล็ก (h2.png) ที่เหลือเป็น .PNG
+}; // รูปหน้าประจำรถ
 
 const HEAD_LEFT = 22; // ตำแหน่งหัวคนขับ (% จากซ้ายของตัวรถ)
 const HEAD_LEAD_SCALE = 1.18; // อันดับ 1 หัวขยายขึ้นเท่าไร (ขยาย/กลับแบบนุ่ม ๆ ด้วย transition)
