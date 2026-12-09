@@ -286,6 +286,13 @@ const headSrc = (idx: number) => {
 const HEAD_LEFT = 22; // ตำแหน่งหัวคนขับ (% จากซ้ายของตัวรถ)
 const HEAD_LEAD_SCALE = 1.18; // อันดับ 1 หัวขยายขึ้นเท่าไร (ขยาย/กลับแบบนุ่ม ๆ ด้วย transition)
 
+const HEAD_BLUE_HOLD_MS = 3000; // หลังน้ำแข็งหาย หน้ายังเป็นสีฟ้าต่ออีกกี่ ms
+const HEAD_BLUE_IN_MS = 600; // หน้าเปลี่ยนเป็นสีฟ้าตอนแข็ง (ms)
+const HEAD_BLUE_OUT_MS = 1800; // สีฟ้าค่อย ๆ จางกลับเป็นปกติ (ms)
+// ฟิลเตอร์ 2 ชุดต้องมีฟังก์ชันเรียงเหมือนกัน เพื่อให้ transition ไล่สีได้นุ่ม ๆ
+const HEAD_BLUE_ON = "sepia(1) hue-rotate(165deg) saturate(2.6) brightness(1.08)";
+const HEAD_BLUE_OFF = "sepia(0) hue-rotate(0deg) saturate(1) brightness(1)";
+
 const GUN_CYCLE_MS = 10000; // อันดับ 1 ยิงปืน 10 วิ แล้วเก็บปืน 10 วิ สลับกันไปเรื่อย ๆ
 const GUN_FADE_MS = 1500; // ค้างปืนไว้กี่ ms หลังเสียอันดับ 1 (ให้เล่นแอนิเมชันจางหายจบก่อนค่อยถอดออกจาก DOM)
 // แบงก์ที่พุ่งออกจากปากกระบอก: x/y = ระยะที่ลอยไป (cqh) r = องศาที่หมุน d = หน่วงเริ่ม (วินาที)
@@ -649,6 +656,20 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
   useEffect(() => {
     frozenRef.current = frozen;
   }, [frozen]);
+  // หน้าเป็นสีฟ้าตอนแข็ง และค้างต่ออีก HEAD_BLUE_HOLD_MS หลังน้ำแข็งหาย แล้วค่อย ๆ จางด้วย transition
+  const [headBlue, setHeadBlue] = useState(false);
+  useEffect(() => {
+    if (frozen) {
+      setHeadBlue(true);
+      return;
+    }
+    const t = setTimeout(() => setHeadBlue(false), HEAD_BLUE_HOLD_MS);
+    return () => clearTimeout(t);
+  }, [frozen]);
+  const headTint: CSSProperties = {
+    filter: `${headBlue ? HEAD_BLUE_ON : HEAD_BLUE_OFF} ${gold ? GOLD_HEAD_FILTER : "drop-shadow(0 0.4cqh 0 rgba(0,0,0,0.2))"}`,
+    transition: `filter ${headBlue ? HEAD_BLUE_IN_MS : HEAD_BLUE_OUT_MS}ms ease-in-out`,
+  };
   const moving = style !== null;
   const fire = style === "fire";
 
@@ -801,7 +822,7 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
           >
             <div ref={swayRef} className="absolute inset-0" style={{ transformOrigin: "50% 100%" }}>
               {broken ? (
-                <span aria-hidden className="flex h-full w-full select-none items-end justify-center" style={{ fontSize: "28cqh", lineHeight: 1, textShadow: gold ? "0 0 1.2cqh #ffd54a, 0 0 0.6cqh #ffd54a" : undefined }}>
+                <span aria-hidden className="flex h-full w-full select-none items-end justify-center" style={{ fontSize: "28cqh", lineHeight: 1, textShadow: gold ? "0 0 1.2cqh #ffd54a, 0 0 0.6cqh #ffd54a" : undefined, filter: headTint.filter, transition: headTint.transition }}>
                   {fallback}
                 </span>
               ) : (
@@ -812,7 +833,7 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
                   draggable={false}
                   onError={() => setBroken(true)}
                   className="h-full w-full select-none"
-                  style={{ objectFit: "contain", objectPosition: "50% 100%", filter: gold ? GOLD_HEAD_FILTER : "drop-shadow(0 0.4cqh 0 rgba(0,0,0,0.2))" }}
+                  style={{ objectFit: "contain", objectPosition: "50% 100%", ...headTint }}
                 />
               )}
               {gunMount && <GunFx on={gunOn} fire={muzzleFire} flame={muzzleFire || muzzleHold} />}
