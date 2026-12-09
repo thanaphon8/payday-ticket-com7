@@ -17,7 +17,7 @@ const LEAD_MAX = 0.97; // อันดับ 1 ที่ยังไม่ถึ
 type Gate = "loading" | "ok" | "locked";
 type Booth = { id: string; name: string; amount: number; ids?: string[]; members?: string[] };
 
-const COLORS = ["#ff4f5e", "#1fb6ff", "#ffc107", "#2ecc71", "#a46bff", "#ff8a1f", "#17c3b2", "#f15bb5", "#5c7cfa", "#e5484d"];
+const COLORS = ["#d7132a", "#1fb6ff", "#ffc107", "#2ecc71", "#a46bff", "#ff8a1f", "#ff6fb5", "#f15bb5", "#5c7cfa", "#e5484d"];
 const ANIMALS = ["🐻", "🐱", "🐰", "🐶", "🐼", "🦊", "🐸", "🐯", "🐷", "🐵", "🐨", "🦁"];
 const CONFETTI = ["🎉", "⭐", "✨", "🎊", "🍀", "💛"];
 
@@ -1316,7 +1316,7 @@ function Chip({ booth, idx, rank, elRef }: { booth: Booth; idx: number; rank: nu
         padding: "0.5cqmin 1.6cqmin 0.5cqmin 0.8cqmin",
         fontSize: "2.2cqmin",
         background: COLORS[idx % COLORS.length],
-        borderRadius: "1.6cqmin",
+        borderRadius: "999px",
         boxShadow: "0 0.6cqmin 0 rgba(0,0,0,0.35)",
         textShadow: "0 0.25cqmin 0 rgba(0,0,0,0.35)",
       }}
