@@ -56,9 +56,12 @@ type Summary = {
   buyers: number;
   orders: number;
   booth: { count: number; amount: number };
+  // lucky = Lucky Draw ทั้งหมดที่อนุมัติแล้ว (รวมตั๋วที่ออกจากแพ็ค Pre-order แล้ว)
   lucky: { count: number; amount: number };
   // แพ็ค Pre-order (อนุมัติแล้วเท่านั้น): count = จำนวนแพ็ค / buyers = จำนวนคนที่ซื้อ / tickets = Lucky Draw ที่ออกจากแพ็ค (ใบ)
+  // pack.amount เป็นยอดย่อยที่อยู่ใน lucky.amount แล้ว ห้ามบวกซ้ำ
   pack: { count: number; buyers: number; tickets: number; amount: number };
+  // total = ยอดขายตั๋วเข้าซุ้ม + Lucky Draw (อนุมัติแล้ว)
   total: { count: number; amount: number };
   pending: { count: number; amount: number };
   rejected: number;
@@ -67,6 +70,8 @@ type Summary = {
 };
 // จำนวนตั๋วที่ขายแล้ว (อนุมัติแล้วเท่านั้น) จาก /api/stats เดียวกับหน้าหลัก: booth = ชุด / lucky = ใบ
 type Sold = { booth: number; lucky: number };
+// ยอดตั๋วที่ถูกยิงบาร์โค้ด (ยิงผ่าน ทุกซุ้มเล่นรวมกัน ไม่นับจุดรับตั๋วกระดาษ) ใช้ในหน้าสรุปยอด
+type ScanSum = { count: number; amount: number };
 // ประวัติการยิงบาร์โค้ดตั๋วเข้างาน (มาจากหน้า /ticket ของแต่ละซุ้ม)
 type ScanRow = {
   id: string;
@@ -389,6 +394,7 @@ export default function AdminPage() {
   const [seen, setSeen] = useState<Seen>({ auto: 0, bans: 0 });
   const [summary, setSummary] = useState<Summary | null>(null);
   const [sold, setSold] = useState<Sold | null>(null);
+  const [scanSum, setScanSum] = useState<ScanSum | null>(null);
   const [scanData, setScanData] = useState<ScanData | null>(null);
   const [banList, setBanList] = useState<BanRow[] | null>(null);
   const [spinList, setSpinList] = useState<SpinWinner[] | null>(null);
@@ -410,6 +416,7 @@ export default function AdminPage() {
   const [pwBusy, setPwBusy] = useState(false);
   const [anim, setAnim] = useState<Anim | null>(null); // รายการที่กำลังเล่นแอนิเมชันอนุมัติ
   const [pulse, setPulse] = useState(false); // เมนู "อนุมัติแล้ว" กระพริบตอนการ์ดลอยมาถึง
+  const [exporting, setExporting] = useState(false); // กำลังสร้างไฟล์ Excel ของหน้าสรุปยอด
 
   // แก้ไขรายการ (ปุ่มลูกศร): เปลี่ยนรูปสลีป / ลบตั๋ว
   const [editId, setEditId] = useState<string | null>(null); // รายการที่เปิดแผงแก้ไขอยู่
@@ -501,11 +508,27 @@ export default function AdminPage() {
         } else if (current === "summary") {
           setSummary((await extraRes.json()) as Summary);
           // จำนวนตั๋วที่ขายแล้ว (อนุมัติแล้วเท่านั้น) ใช้แหล่งเดียวกับหน้าหลัก
+          // + ยอดตั๋วที่ถูกยิงบาร์โค้ด (ทุกซุ้มรวมกัน แบบเดียวกับแถบ "สแกนตั๋ว")
+          const [st, sc] = await Promise.all([
+            fetch("/api/stats", { cache: "no-store" }).catch(() => null),
+            fetch("/api/admin/scans", { cache: "no-store" }).catch(() => null),
+          ]);
           try {
-            const st = await fetch("/api/stats", { cache: "no-store" });
-            if (st.ok) {
+            if (st?.ok) {
               const s = (await st.json()) as Partial<Sold>;
               setSold({ booth: s.booth ?? 0, lucky: s.lucky ?? 0 });
+            }
+          } catch {
+            /* ข้ามได้ รอบหน้าลองใหม่ */
+          }
+          try {
+            if (sc?.ok) {
+              const d = (await sc.json()) as ScanData;
+              const play = d.booths.filter((b) => b.kind !== "paper");
+              setScanSum({
+                count: play.reduce((s, b) => s + b.count, 0),
+                amount: play.reduce((s, b) => s + b.amount, 0),
+              });
             }
           } catch {
             /* ข้ามได้ รอบหน้าลองใหม่ */
@@ -617,6 +640,7 @@ export default function AdminPage() {
     setItems([]);
     setSummary(null);
     setSold(null);
+    setScanSum(null);
     setScanData(null);
     setBanList(null);
     setSpinList(null);
@@ -747,6 +771,65 @@ export default function AdminPage() {
     }
     setBusyId(null);
     load();
+  }
+
+  // ส่งออก Excel หน้าสรุปยอด (สร้างในเบราว์เซอร์): ชีต "สรุป" = ตัวเลขสรุปทั้งหมด / ชีต "ยอดรายวัน" = ตารางยอดขายรายวัน
+  async function exportExcel() {
+    if (!summary || exporting) return;
+    setExporting(true);
+    setNote("");
+    try {
+      const XLSX = await import("xlsx");
+      const wb = XLSX.utils.book_new();
+      const grand = scanSum ? summary.total.amount + scanSum.amount : "";
+
+      const sumRows: (string | number)[][] = [
+        ["สรุปยอดขาย Payday Park"],
+        ["อัปเดตล่าสุด", fmt(summary.generatedAt)],
+        [],
+        ["รายการ", "จำนวน", "หน่วย", "ยอดเงิน (บาท)"],
+        ["ยอดเงินรวมทั้งหมด (อนุมัติแล้ว)", summary.total.count, "ใบ", summary.total.amount],
+        ["จำนวนผู้ซื้อ", summary.buyers, "คน", ""],
+        ["ออเดอร์ที่อนุมัติแล้ว", summary.orders, "ออเดอร์", ""],
+        ["ยอดตั๋วที่ถูกยิงบาร์โค้ด (ทุกซุ้มรวมกัน)", scanSum ? scanSum.count : "", "ใบ", scanSum ? scanSum.amount : ""],
+        ["ยอดเงินรวมทั้งหมด + ยอดยิงบาร์โค้ด", "", "", grand],
+        ["ตั๋วเข้างาน (ซุ้ม)", summary.booth.count, "ใบ", summary.booth.amount],
+        ["ตั๋ว Lucky Draw", summary.lucky.count, "ใบ", summary.lucky.amount],
+        ["แพ็ค Lucky Draw Pre-order", summary.pack.count, "แพ็ค", summary.pack.amount],
+        ["ผู้ซื้อแพ็ค Pre-order", summary.pack.buyers, "คน", ""],
+        ["Lucky Draw ที่ออกจากแพ็ค Pre-order", summary.pack.tickets, "ใบ", ""],
+        ["ตั๋วเข้าซุ้มที่จำหน่ายแล้ว", sold ? sold.booth : "", "ชุด", ""],
+        ["Lucky Draw ที่ขายแล้ว", sold ? sold.lucky : "", "ใบ", ""],
+        ["รอตรวจ (ยังไม่นับในยอดขาย)", summary.pending.count, "รายการ", summary.pending.amount],
+        ["ถูกปฏิเสธ", summary.rejected, "รายการ", ""],
+      ];
+      const wsSum = XLSX.utils.aoa_to_sheet(sumRows);
+      wsSum["!cols"] = [{ wch: 44 }, { wch: 12 }, { wch: 12 }, { wch: 18 }];
+      XLSX.utils.book_append_sheet(wb, wsSum, "สรุป");
+
+      const dailyRows: (string | number)[][] = [
+        ["วันที่", "ออเดอร์", "เข้างาน", "Lucky", "ยอดเงิน (บาท)"],
+        ...summary.daily.map((d) => [fmtDay(d.date), d.orders, d.booth, d.lucky, d.amount]),
+      ];
+      if (summary.daily.length > 0) {
+        dailyRows.push([
+          "รวม",
+          summary.daily.reduce((s, d) => s + d.orders, 0),
+          summary.daily.reduce((s, d) => s + d.booth, 0),
+          summary.daily.reduce((s, d) => s + d.lucky, 0),
+          summary.daily.reduce((s, d) => s + d.amount, 0),
+        ]);
+      }
+      const wsDaily = XLSX.utils.aoa_to_sheet(dailyRows);
+      wsDaily["!cols"] = [{ wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 18 }];
+      XLSX.utils.book_append_sheet(wb, wsDaily, "ยอดรายวัน");
+
+      const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Bangkok" });
+      XLSX.writeFile(wb, `payday-summary-${today}.xlsx`);
+    } catch {
+      setNote("ส่งออก Excel ไม่สำเร็จ");
+    }
+    setExporting(false);
   }
 
   // ปิดแผงยืนยันรีเซ็ตผลสุ่ม + ล้างรหัสผ่านที่กรอกค้างไว้
@@ -928,6 +1011,9 @@ export default function AdminPage() {
 
   // เงินรวมที่ทุกซุ้มยิงได้ (ไม่นับจุดรับตั๋วกระดาษ เพราะไม่มีมูลค่า)
   const boothTotal = scanData ? scanData.booths.reduce((s, b) => s + b.amount, 0) : 0;
+
+  // หน้าสรุปยอด: ผลรวม = ยอดเงินรวมทั้งหมด (total.amount) + ยอดตั๋วที่ถูกยิงบาร์โค้ด
+  const grandTotal = (summary?.total.amount ?? 0) + (scanSum?.amount ?? 0);
 
   // รายชื่อที่กรองตามคำค้นหา (ชื่อ / รหัสพนักงาน / แผนก / เบอร์โทร ฯลฯ)
   const q = query.trim();
@@ -1717,7 +1803,7 @@ export default function AdminPage() {
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-[#4d6652] sm:text-sm">
                   {tab === "summary"
-                    ? "ยอดขายนับจากรายการที่อนุมัติแล้วเท่านั้น รายการที่รอตรวจแสดงแยกไว้ต่างหาก"
+                    ? "ยอดขายนับจากรายการที่อนุมัติแล้วเท่านั้น รายการที่รอตรวจแสดงแยกไว้ต่างหาก ยอดยิงบาร์โค้ดนับจากตั๋วที่ยิงผ่านทุกซุ้ม (ไม่นับจุดรับตั๋วกระดาษ)"
                     : tab === "scans"
                       ? "ประวัติการยิงบาร์โค้ดตั๋วเข้างานจากหน้า /ticket แยกตามบัญชีซุ้ม ดูได้ว่าซุ้มไหนยิงให้ใคร เวลาไหน และรวมเป็นเงินเท่าไหร่ ตั๋ว 1 ใบยิงผ่านได้ครั้งเดียว ครั้งต่อไปจะขึ้นว่าซ้ำ"
                       : tab === "spin"
@@ -1759,6 +1845,18 @@ export default function AdminPage() {
                         tone="accent"
                       />
                       <Stat
+                        title="ยอดเงินรวมทั้งหมด + ยอดยิงบาร์โค้ด"
+                        value={scanSum ? baht(grandTotal) : "–"}
+                        sub={`ยอดเงินรวมทั้งหมด ${baht(summary.total.amount)} + ยิงบาร์โค้ด ${scanSum ? baht(scanSum.amount) : "–"}`}
+                        tone="dark"
+                      />
+                      <Stat
+                        title="ยอดตั๋วที่ถูกยิงบาร์โค้ด"
+                        value={scanSum ? baht(scanSum.amount) : "–"}
+                        sub={scanSum ? `${num(scanSum.count)} ใบ · ยิงผ่าน ทุกซุ้มรวมกัน` : "กำลังโหลด..."}
+                        tone="accent"
+                      />
+                      <Stat
                         title="ตั๋วเข้างาน (ซุ้ม)"
                         value={`${num(summary.booth.count)} ใบ`}
                         sub={`รวมเป็นเงิน ${baht(summary.booth.amount)}`}
@@ -1792,15 +1890,25 @@ export default function AdminPage() {
                     </div>
 
                     <div className="admin-card-in mt-5 overflow-hidden rounded-3xl border border-[#e3ecd6] bg-white">
-                      <div className="flex items-center justify-between gap-3 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3 p-4">
                         <h2 className="text-base font-bold sm:text-lg">ยอดขายรายวัน</h2>
-                        <a
-                          href="/api/admin/summary/csv"
-                          download
-                          className="min-h-10 shrink-0 rounded-full bg-[#14402c] px-4 py-2.5 text-xs font-bold text-white transition active:scale-95 sm:text-sm"
-                        >
-                          ส่งออก CSV
-                        </a>
+                        <div className="flex shrink-0 gap-2">
+                          <button
+                            type="button"
+                            onClick={exportExcel}
+                            disabled={exporting}
+                            className="min-h-10 shrink-0 rounded-full bg-[#d9f27a] px-4 py-2.5 text-xs font-bold text-[#14402c] transition active:scale-95 disabled:opacity-60 sm:text-sm"
+                          >
+                            {exporting ? "กำลังสร้างไฟล์..." : "ส่งออก Excel"}
+                          </button>
+                          <a
+                            href="/api/admin/summary/csv"
+                            download
+                            className="min-h-10 shrink-0 rounded-full bg-[#14402c] px-4 py-2.5 text-xs font-bold text-white transition active:scale-95 sm:text-sm"
+                          >
+                            ส่งออก CSV
+                          </a>
+                        </div>
                       </div>
                       {summary.daily.length === 0 ? (
                         <p className="border-t border-[#e3ecd6] p-6 text-center text-sm text-[#4d6652]">ยังไม่มียอดขาย</p>
