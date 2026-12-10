@@ -1,7 +1,7 @@
 // รายชื่อบริษัท + แผนก (1 บริษัท = หลายแผนก)
 // id ของบริษัท/แผนก เก็บใน DB — ห้ามเปลี่ยนเลขเดิม (Com7 = แผนก id 1-63)
 // name = ชื่อภาษาอังกฤษ ถ้าไม่มีภาษาอังกฤษใช้ภาษาไทย
-// Brax3853 / ซักเซ่ซ มาร์ช ไม่มีแผนกในไฟล์ต้นฉบับ: เพิ่ม "สำนักงานใหญ่" (id 150, 151) ให้เลือกได้
+// Brax3853 / SSM ไม่มีแผนกในไฟล์ต้นฉบับ: เพิ่ม "สำนักงานใหญ่" (id 150, 151) ให้เลือกได้
 export type Company = { id: number; name: string };
 export type Department = { id: number; companyId: number; name: string };
 
@@ -18,10 +18,10 @@ export const COMPANIES: Company[] = [
   { id: 10, name: "Organic" },
   { id: 11, name: "SKH" },
   { id: 12, name: "UFUN" },
-  { id: 13, name: "คลับ ซักเซ่ซ" },
-  { id: 14, name: "อินเตอร์วิชั่น" },
+  { id: 13, name: "CSS" },
+  { id: 14, name: "Inter vision" },
   { id: 15, name: "Brax3853" },
-  { id: 16, name: "ซักเซ่ซ มาร์ช" },
+  { id: 16, name: "SSM" },
 ];
 
 export const DEPARTMENTS: Department[] = [
@@ -174,7 +174,7 @@ export const DEPARTMENTS: Department[] = [
   { id: 135, companyId: 12, name: "General Affairs" },
   { id: 136, companyId: 12, name: "Legal Office" },
   { id: 137, companyId: 12, name: "Enterprise Risk Management,Internal Audit and Compliance" },
-  // คลับ ซักเซ่ซ
+  // CSS (เดิม คลับ ซักเซ่ซ)
   { id: 138, companyId: 13, name: "สาขา Central Northville" },
   { id: 139, companyId: 13, name: "สาขา Terminal 21" },
   { id: 140, companyId: 13, name: "สาขา MBK CENTER" },
@@ -186,9 +186,9 @@ export const DEPARTMENTS: Department[] = [
   { id: 146, companyId: 13, name: "สาขา SF เพชรเกษม" },
   { id: 147, companyId: 13, name: "สำนักงานใหญ่" },
   { id: 148, companyId: 13, name: "สาขา Zeer Rangsit" },
-  // อินเตอร์วิชั่น
+  // Inter vision (เดิม อินเตอร์วิชั่น)
   { id: 149, companyId: 14, name: "E-commerce" },
-  // Brax3853 / ซักเซ่ซ มาร์ช (เพิ่มเอง)
+  // Brax3853 / SSM (เพิ่มเอง)
   { id: 150, companyId: 15, name: "สำนักงานใหญ่" },
   { id: 151, companyId: 16, name: "สำนักงานใหญ่" },
 ];
