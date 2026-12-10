@@ -8,7 +8,7 @@ import { departmentsOf, getCompany } from "../../../components/departments";
 import { branchesOf, branchFullLabel } from "../../../components/branches";
 
 const LISTABLE = ["reviewing", "approved", "auto", "rejected"] as const;
-const LIST_LIMIT = 300; // ค้นหาฝั่งหน้าเว็บ จึงส่งมาเยอะขึ้นเพื่อให้ค้นเจอ
+const LIST_LIMIT = 300; // ค้นหาฝั่งหน้าเว็บ จึงส่งมาเยอะขึ้นเพื่อให้ค้นเจอ (ส่งออก Excel ใช้ ?all=1 เพื่อดึงทั้งหมด)
 
 // เคยถูกปฏิเสธ (ไม่ว่าตอนนี้สถานะอะไร) = status rejected หรือมี rejectCount / rejectReason
 const EVER_REJECTED = {
@@ -36,6 +36,11 @@ function avatarUrlOf(id: ObjectId, u: Document | undefined) {
   return `/api/admin/users/${id.toString()}/avatar${v ? `?v=${encodeURIComponent(v)}` : ""}`;
 }
 
+// ลิงก์ไฟล์สลีปใน Google Drive (เปิดได้เฉพาะบัญชีที่มีสิทธิ์ในไฟล์) ไว้ใส่ใน Excel
+function driveUrlOf(slip: Document) {
+  return typeof slip.fileId === "string" && slip.fileId ? `https://drive.google.com/file/d/${slip.fileId}/view` : null;
+}
+
 // รหัสพนักงาน + บริษัท + แผนก (สำนักงานใหญ่) หรือสาขา (หน้าร้าน) ของผู้ใช้ ตามที่เลือกตอนสมัคร (บัญชีเก่า = null)
 function orgOfUser(u: Document | undefined) {
   const cid = typeof u?.companyId === "number" ? u.companyId : null;
@@ -53,18 +58,21 @@ function orgOfUser(u: Document | undefined) {
 }
 
 // รายการสำหรับหน้า admin: ?status=reviewing (ค่าเริ่มต้น) | approved | auto | rejected
+// ?all=1 = ดึงทุกรายการ ไม่จำกัดจำนวน (ใช้ตอนส่งออก Excel) ถ้าไม่ใส่ = ล่าสุด LIST_LIMIT รายการ
 // auto = อนุมัติแล้วโดยระบบอัตโนมัติ (reviewedBy = "auto") ซึ่งยังนับรวมอยู่ใน approved ด้วย
 // rejected = ทุกรายการที่เคยถูกปฏิเสธ (แม้ผู้ซื้อส่งสลีปใหม่แล้วก็ยังอยู่ในแถบนี้)
 // คืน { counts: { reviewing, approved, auto, rejected, bans }, payments: [...] }
 // counts.bans = จำนวนผู้ใช้ที่ถูกแบนอยู่ตอนนี้ (ใช้แสดงจุดแดงที่เมนู "ถูกแบน")
-// slip.check = ผล OCR เทียบกับรายการ (null = สลีปเก่าที่ยังไม่เคยตรวจ)
+// slip.check = ผล OCR เทียบกับรายการ (null = สลีปเก่าที่ยังไม่เคยตรวจ) / slip.driveUrl = ลิงก์รูปสลีปใน Google Drive
 // avatarUrl = รูปโปรไฟล์ผู้ซื้อ / retry = ไม่ใช่ null ถ้าส่งสลีปใหม่ในออเดอร์เดิมหลังถูกปฏิเสธ (แท็ก "แก้ไข")
 // empCode / company / department = ข้อมูลของผู้ซื้อ (ไว้ให้หน้าเว็บค้นหา)
 export async function GET(req: Request) {
   const guard = await requireAdmin();
   if (!guard.ok) return NextResponse.json({ error: guard.status === 401 ? "กรุณาเข้าสู่ระบบ" : "ไม่มีสิทธิ์" }, { status: guard.status });
 
-  const q = new URL(req.url).searchParams.get("status") ?? "reviewing";
+  const params = new URL(req.url).searchParams;
+  const q = params.get("status") ?? "reviewing";
+  const all = params.get("all") === "1";
   const status = (LISTABLE as readonly string[]).includes(q) ? q : "reviewing";
   const filter =
     status === "auto"
@@ -77,18 +85,16 @@ export async function GET(req: Request) {
   await expireStale(db);
   const payments = db.collection("payments");
 
+  // รอตรวจ: เก่าสุดก่อน (ตรวจตามคิว) / ประวัติ: ใหม่สุดก่อน
+  const cursor = payments.find(filter).sort(status === "reviewing" ? { slipAt: 1 } : { createdAt: -1 });
+
   const [reviewing, approved, auto, rejected, bans, docs] = await Promise.all([
     payments.countDocuments({ status: "reviewing" }),
     payments.countDocuments({ status: "approved" }),
     payments.countDocuments({ status: "approved", reviewedBy: "auto" }),
     payments.countDocuments(EVER_REJECTED),
     db.collection("users").countDocuments({ bannedUntil: { $gt: new Date().toISOString() } }),
-    payments
-      .find(filter)
-      // รอตรวจ: เก่าสุดก่อน (ตรวจตามคิว) / ประวัติ: ใหม่สุดก่อน
-      .sort(status === "reviewing" ? { slipAt: 1 } : { createdAt: -1 })
-      .limit(LIST_LIMIT)
-      .toArray(),
+    (all ? cursor : cursor.limit(LIST_LIMIT)).toArray(),
   ]);
 
   const slipIds = docs.map((d) => d.slipId).filter((x): x is ObjectId => x instanceof ObjectId);
@@ -138,6 +144,7 @@ export async function GET(req: Request) {
         ? {
             transRef: slip.transRef as string,
             sendingBank: slip.sendingBank as string,
+            driveUrl: driveUrlOf(slip),
             check: (slip.check as SlipCheck | undefined) ?? null,
           }
         : null,

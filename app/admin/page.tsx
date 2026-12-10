@@ -46,7 +46,7 @@ type Item = {
   avatarUrl: string | null;
   // ไม่ใช่ null = ผู้ซื้อเคยถูกปฏิเสธมาก่อนแล้วส่งออเดอร์ใหม่ (count = จำนวนครั้งที่เคยถูกปฏิเสธ, lastReason = เหตุผลครั้งล่าสุด)
   retry: { count: number; lastReason: string | null } | null;
-  slip: { transRef: string; sendingBank: string; check: SlipCheck | null } | null;
+  slip: { transRef: string; sendingBank: string; driveUrl: string | null; check: SlipCheck | null } | null;
 };
 // bans = จำนวนผู้ใช้ที่ถูกแบนอยู่ตอนนี้
 type Counts = Record<ListTab | "bans", number>;
@@ -774,6 +774,7 @@ export default function AdminPage() {
   }
 
   // ส่งออก Excel หน้าสรุปยอด (สร้างในเบราว์เซอร์): ชีต "สรุป" = ตัวเลขสรุปทั้งหมด / ชีต "ยอดรายวัน" = ตารางยอดขายรายวัน
+  // + ชีตรายการ "อนุมัติแล้ว" / "อัตโนมัติ" / "ปฏิเสธ" / "ถูกแบน" (ดึงจาก API เดียวกับแต่ละแถบ แต่ใส่ all=1 เพื่อดึงครบทุกรายการ ไม่ติดลิมิตหน้าเว็บ)
   async function exportExcel() {
     if (!summary || exporting) return;
     setExporting(true);
@@ -824,10 +825,94 @@ export default function AdminPage() {
       wsDaily["!cols"] = [{ wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 18 }];
       XLSX.utils.book_append_sheet(wb, wsDaily, "ยอดรายวัน");
 
+      // ดึงรายการทั้ง 4 แบบจาก API เดียวกับแต่ละแถบ
+      const getJson = async <T,>(url: string): Promise<T> => {
+        const r = await fetch(url, { cache: "no-store" });
+        if (r.status === 401 || r.status === 403) {
+          setGate("locked");
+          throw new Error("locked");
+        }
+        if (!r.ok) throw new Error(url);
+        return (await r.json()) as T;
+      };
+      // all=1 = ดึงทุกรายการ ไม่จำกัดจำนวน (หน้าเว็บปกติจำกัด 300 รายการ / ถูกแบน 200 คน)
+      const [apv, aut, rej, bn] = await Promise.all([
+        getJson<{ payments: Item[] }>("/api/admin/payments?status=approved&all=1"),
+        getJson<{ payments: Item[] }>("/api/admin/payments?status=auto&all=1"),
+        getJson<{ payments: Item[] }>("/api/admin/payments?status=rejected&all=1"),
+        getJson<{ bans: BanRow[] }>("/api/admin/bans?all=1"),
+      ]);
+
+      const payHead = [
+        "รหัสออเดอร์",
+        "ชื่อ",
+        "เบอร์โทร",
+        "รหัสพนักงาน",
+        "บริษัท",
+        "แผนก/สาขา",
+        "ยอดเงิน (บาท)",
+        "ตั๋วเข้าซุ้ม",
+        "Lucky Draw",
+        "สร้างออเดอร์",
+        "ส่งสลิป",
+        "ลิงก์รูปสลิป (Google Drive)",
+        "สถานะ",
+        "เหตุผล",
+      ];
+      const payRow = (p: Item, status?: string): (string | number)[] => [
+        p.ref,
+        p.name,
+        p.phone,
+        p.empCode ?? "",
+        p.company ?? "",
+        p.department ?? "",
+        p.amount,
+        p.booth,
+        p.lucky,
+        fmtSec(p.createdAt),
+        fmtSec(p.slipAt),
+        p.slip?.driveUrl ?? "",
+        status ?? STATUS_LABEL[p.status] ?? p.status,
+        p.rejectReason ?? "",
+      ];
+      const banHead = [...payHead, "บัญชี", "ถูกแบนเมื่อ"];
+      const banStatus = (b: BanRow) => (isForever(b.bannedUntil) ? "แบนถาวร" : `แบนถึง ${fmtSec(b.bannedUntil)}`);
+      const banSheetRows: (string | number)[][] = bn.bans.map((b) => {
+        const p = b.payment;
+        return [
+          p?.ref ?? "",
+          b.name || b.username,
+          b.phone,
+          b.empCode ?? "",
+          b.company ?? "",
+          b.department ?? "",
+          p ? p.amount : "",
+          p ? p.booth : "",
+          p ? p.lucky : "",
+          p ? fmtSec(p.createdAt) : "",
+          p ? fmtSec(p.slipAt) : "",
+          p?.slip?.driveUrl ?? "",
+          banStatus(b),
+          b.banReason ?? "",
+          `@${b.username}`,
+          fmtSec(b.bannedAt),
+        ];
+      });
+      const widths = [16, 22, 14, 14, 24, 24, 14, 12, 12, 20, 20, 44, 22, 30, 18, 20];
+      const addList = (name: string, head: string[], rows: (string | number)[][]) => {
+        const ws = XLSX.utils.aoa_to_sheet([head, ...rows]);
+        ws["!cols"] = head.map((_, i) => ({ wch: widths[i] ?? 16 }));
+        XLSX.utils.book_append_sheet(wb, ws, name);
+      };
+      addList("อนุมัติแล้ว", payHead, apv.payments.map((p) => payRow(p)));
+      addList("อัตโนมัติ", payHead, aut.payments.map((p) => payRow(p, "อนุมัติอัตโนมัติ")));
+      addList("ปฏิเสธ", payHead, rej.payments.map((p) => payRow(p)));
+      addList("ถูกแบน", banHead, banSheetRows);
+
       const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Bangkok" });
       XLSX.writeFile(wb, `payday-summary-${today}.xlsx`);
-    } catch {
-      setNote("ส่งออก Excel ไม่สำเร็จ");
+    } catch (e) {
+      if (!(e instanceof Error && e.message === "locked")) setNote("ส่งออก Excel ไม่สำเร็จ");
     }
     setExporting(false);
   }

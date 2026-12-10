@@ -15,6 +15,8 @@ const DURATIONS: Record<string, number | null> = {
   permanent: null,
 };
 
+const LIST_LIMIT = 200; // หน้าเว็บปกติแสดงล่าสุด 200 คน (ส่งออก Excel ใช้ ?all=1 เพื่อดึงทั้งหมด)
+
 type Org = { empCode: string | null; company: string | null; department: string | null };
 
 // รหัสพนักงาน + บริษัท + แผนก (สำนักงานใหญ่) หรือสาขา (หน้าร้าน) ของผู้ใช้ ตามที่เลือกตอนสมัคร (บัญชีเก่า = null)
@@ -54,6 +56,11 @@ function avatarUrlOf(u: WithId<Document>) {
   return `/api/admin/users/${u._id.toString()}/avatar${v ? `?v=${encodeURIComponent(v)}` : ""}`;
 }
 
+// ลิงก์ไฟล์สลีปใน Google Drive (เปิดได้เฉพาะบัญชีที่มีสิทธิ์ในไฟล์) ไว้ใส่ใน Excel
+function driveUrlOf(slip: Document) {
+  return typeof slip.fileId === "string" && slip.fileId ? `https://drive.google.com/file/d/${slip.fileId}/view` : null;
+}
+
 // รูปแบบเดียวกับรายการในหน้า "รอตรวจ" (/api/admin/payments) เพื่อให้การ์ดหน้าถูกแบนแสดงเหมือนกัน
 function toItem(d: WithId<Document>, slip: WithId<Document> | undefined, avatarUrl: string | null, org: Org) {
   const tickets = (d.tickets as PaymentTicket[] | undefined) ?? [];
@@ -79,6 +86,7 @@ function toItem(d: WithId<Document>, slip: WithId<Document> | undefined, avatarU
       ? {
           transRef: slip.transRef as string,
           sendingBank: slip.sendingBank as string,
+          driveUrl: driveUrlOf(slip),
           check: (slip.check as SlipCheck | undefined) ?? null,
         }
       : null,
@@ -86,21 +94,23 @@ function toItem(d: WithId<Document>, slip: WithId<Document> | undefined, avatarU
 }
 
 // รายชื่อผู้ใช้ที่ถูกแบนอยู่ตอนนี้ (bannedUntil ยังไม่ถึงเวลา) พร้อมรายการ + สลีปที่ทำให้ถูกแบน
+// ?all=1 = ดึงทุกคน ไม่จำกัดจำนวน (ใช้ตอนส่งออก Excel) ถ้าไม่ใส่ = ล่าสุด LIST_LIMIT คน
 // รายการที่ทำให้ถูกแบน = users.banPaymentId / แบนเก่าที่ไม่ได้เก็บไว้ ใช้รายการล่าสุดที่เคยส่งสลีปแทน (payment = null ถ้าไม่เคยส่ง)
 // คืน { bans: [{ id, username, name, phone, empCode, company, department, avatarUrl, bannedUntil, bannedAt, banReason, payment }] } (แบนถาวร bannedUntil = ปี 9999)
-export async function GET() {
+export async function GET(req: Request) {
   const guard = await requireAdmin();
   if (!guard.ok)
     return NextResponse.json({ error: guard.status === 401 ? "กรุณาเข้าสู่ระบบ" : "ไม่มีสิทธิ์" }, { status: guard.status });
 
+  const all = new URL(req.url).searchParams.get("all") === "1";
+
   const db = await getDb();
   const payments = db.collection("payments");
-  const users = await db
+  const cursor = db
     .collection("users")
     .find({ bannedUntil: { $gt: new Date().toISOString() } })
-    .sort({ bannedAt: -1 })
-    .limit(200)
-    .toArray();
+    .sort({ bannedAt: -1 });
+  const users = await (all ? cursor : cursor.limit(LIST_LIMIT)).toArray();
 
   const wantedIds = users.map((u) => u.banPaymentId).filter((x): x is ObjectId => x instanceof ObjectId);
   const wanted = wantedIds.length ? await payments.find({ _id: { $in: wantedIds } }).toArray() : [];
