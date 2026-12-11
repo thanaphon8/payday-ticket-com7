@@ -960,9 +960,9 @@ function buildingPath(x: number, w: number, top: number, bottom: number, rr: num
 // ภูเขาม่วง (ยอด px,py ครึ่งความกว้างฐาน hw) ฐานอยู่ที่ y = 62
 const MOUNTAIN_BASE = 62;
 const MOUNTAINS = [
-  { px: 20, py: 32, hw: 32 },
-  { px: 72, py: 22, hw: 42 },
-  { px: 128, py: 28, hw: 40 },
+  { px: 20, py: 38, hw: 26 },
+  { px: 72, py: 30, hw: 34 },
+  { px: 128, py: 35, hw: 32 },
 ];
 // รูปทรงภูเขายอดมนเล็กน้อย: ตัวเขา เงาด้านขวา และหิมะบนยอด
 function mountainShape(px: number, py: number, hw: number) {
@@ -1091,6 +1091,10 @@ const Tree = memo(function Tree() {
   );
 });
 
+// ฉากหลัง (ตึก/ภูเขา/เนิน/ต้นไม้) ยกขึ้นให้ฐานอยู่ใกล้ขอบบนถนน: SCENE_BASE_Y = ตำแหน่งฐาน (หน่วย viewBox 0-90, ค่าน้อย = ยกสูงขึ้น) SCENE_Y_SCALE = บีบความสูง
+const SCENE_BASE_Y = 28;
+const SCENE_Y_SCALE = 0.6;
+
 // ฉากหลังไม่มี props: memo ไว้ ไม่ต้องวาดใหม่ทุกครั้งที่หน้าอัปเดต
 const Scene = memo(function Scene() {
   return (
@@ -1103,6 +1107,7 @@ const Scene = memo(function Scene() {
         <path key={i} className="pg-twinkle" style={{ animationDelay: `${i * 0.4}s`, transformOrigin: `${x}px ${y}px` }} d={`M${x} ${y - r} L${x + r * 0.3} ${y - r * 0.3} L${x + r} ${y} L${x + r * 0.3} ${y + r * 0.3} L${x} ${y + r} L${x - r * 0.3} ${y + r * 0.3} L${x - r} ${y} L${x - r * 0.3} ${y - r * 0.3}Z`} fill="#fff6c8" />
       ))}
 
+      <g transform={`translate(0 ${SCENE_BASE_Y}) scale(1 ${SCENE_Y_SCALE}) translate(0 -62)`}>
       {/* เมืองตึกสูงเงาดำ ยอดตึกมนเล็กน้อย */}
       {CITY.map((b, i) => {
         const top = CITY_BASE - b.h;
@@ -1157,7 +1162,8 @@ const Scene = memo(function Scene() {
         </g>
       ))}
 
-      <rect x="0" y="69" width="160" height="30" fill="#2a1f78" />
+      <rect x="0" y="69" width="160" height="120" fill="#2a1f78" />
+      </g>
     </svg>
   );
 });
@@ -1175,7 +1181,19 @@ const PATCHES = [
 ];
 const RoadWear = memo(function RoadWear() {
   return (
-    <div aria-hidden className="pointer-events-none absolute inset-x-0" style={{ top: "40%", bottom: 0, zIndex: 1 }}>
+    <div aria-hidden className="pointer-events-none absolute inset-x-0" style={{ top: `${ROAD_TOP}%`, bottom: 0, zIndex: 1 }}>
+      {/* เส้นประสีเหลืองกลางถนน (หยุดก่อนถึงเส้นชัยที่กว้าง 7% ทางขวา ไม่ให้ทับกัน) */}
+      <span
+        className="absolute"
+        style={{
+          left: 0,
+          right: "7%",
+          top: "50%",
+          height: "3.2cqh",
+          transform: "translateY(-50%)",
+          background: "repeating-linear-gradient(90deg, #ffd54a 0 6cqh, transparent 6cqh 12cqh)",
+        }}
+      />
       {PATCHES.map((p, i) => (
         <span
           key={`pa${i}`}
@@ -1232,8 +1250,16 @@ const StreetLamp = memo(function StreetLamp({ k }: { k: string }) {
 
 const ROWS = 7; // จำนวนแถวซ้อนลึกบนถนนเส้นเดียว (ตายตัว: รถแต่ละคันอยู่แถว/เลเยอร์เดิมเสมอ ไม่ขยับเมื่อจำนวนทีมเพิ่ม)
 
+// ขอบบนของถนน (% จากบนของลู่แข่ง) ค่าน้อย = ถนนขยายขึ้นไปด้านบนมากขึ้น (เดิม 40)
+const ROAD_TOP = 14;
+const ROAD_EDGE_BOTTOM = 100 - ROAD_TOP; // ขอบบนถนนวัดจากล่าง (%)
+const OBJ_BASE = ROAD_EDGE_BOTTOM - 2; // ฐานต้นไม้/เสาไฟ/ป้าย (%) อยู่ที่ขอบบนถนน
+
 // % ของลู่ (แถวล่างสุดอยู่หน้าสุด) แถวคงที่ตามลำดับคัน ไม่ขึ้นกับจำนวนทีม และไม่เปลี่ยนตามอันดับ
-const rowBottom = (idx: number) => 14 + ((idx % ROWS) * 27) / (ROWS - 1);
+// กระจายเลนให้ห่างกันมากขึ้น: แถวหน้าสุดที่ 8% ถึงแถวหลังสุดที่ 68% ให้ตัวรถคันหลังสุดชิดขอบบนถนน (ขอบบนถนนอยู่ที่ 86%)
+const LANE_MIN = 8;
+const LANE_MAX = 68;
+const rowBottom = (idx: number) => LANE_MIN + ((idx % ROWS) * (LANE_MAX - LANE_MIN)) / (ROWS - 1);
 
 // มงกุฎ/ถ้วย: ชิ้นเดียวลอยเหนือหัวอันดับ 1 เมื่อเปลี่ยนอันดับจะค่อย ๆ เลื่อนไปหาหัวคันใหม่ (ใช้เรขาคณิตเดียวกับรถ + transition จังหวะเดียวกัน)
 function CrownMark({ idx, pct, trophy }: { idx: number; pct: number; trophy: boolean }) {
@@ -1290,7 +1316,7 @@ function Runner({ idx, pct, amount, anim, leader, winner, frozen }: { idx: numbe
 // เสาป้าย START ที่จุดเริ่มต้นถนน
 function StartSign() {
   return (
-    <div aria-hidden className="pointer-events-none absolute select-none" style={{ left: "1.5%", bottom: "56%", zIndex: 9, width: "24cqh", height: "36cqh" }}>
+    <div aria-hidden className="pointer-events-none absolute select-none" style={{ left: "1.5%", bottom: `${OBJ_BASE - 2}%`, zIndex: 9, width: "24cqh", height: "36cqh", transform: "scale(0.85)", transformOrigin: "50% 100%" }}>
       {/* เสา */}
       <div
         className="absolute"
@@ -1752,7 +1778,7 @@ export default function GamePage() {
         .pg-road {
           border-radius: 0;
           border-top: 0.9cqh solid #ff8a1f;
-          background: linear-gradient(90deg, #ffd54a 0 50%, transparent 50%) 0 50% / 48px 7% repeat-x, #2a2d6e;
+          background: #2a2d6e;
         }
         .pg-finish {
           border-radius: 3cqh;
@@ -2007,21 +2033,21 @@ export default function GamePage() {
               </p>
             ) : (
               <>
-                <div className="pg-road absolute inset-x-0" style={{ top: "40%", bottom: 0, borderRadius: 0 }} />
+                <div className="pg-road absolute inset-x-0" style={{ top: `${ROAD_TOP}%`, bottom: 0, borderRadius: 0 }} />
                 <RoadWear />
-                <div className="pg-finish absolute" style={{ top: "38%", bottom: 0, right: 0, width: "7%" }} />
+                <div className="pg-finish absolute" style={{ top: `${ROAD_TOP - 2}%`, bottom: 0, right: 0, width: "7%" }} />
                 {/* ต้นไม้ที่ขอบบนของถนน เห็นลำต้นตั้งบนถนน (ต้นใหญ่ซ้าย ต้นเล็กขวา) อยู่หลังรถ */}
-                <div aria-hidden className="pointer-events-none absolute" style={{ left: "28%", bottom: "59%", height: "38cqh", aspectRatio: "60 / 63", transform: "translateX(-50%)", zIndex: 3 }}>
+                <div aria-hidden className="pointer-events-none absolute" style={{ left: "28%", bottom: `${OBJ_BASE}%`, height: "32cqh", aspectRatio: "60 / 63", transform: "translateX(-50%)", zIndex: 3 }}>
                   <Tree />
                 </div>
-                <div aria-hidden className="pointer-events-none absolute" style={{ left: "74%", bottom: "59%", height: "23cqh", aspectRatio: "60 / 63", transform: "translateX(-50%)", zIndex: 3 }}>
+                <div aria-hidden className="pointer-events-none absolute" style={{ left: "74%", bottom: `${OBJ_BASE}%`, height: "20cqh", aspectRatio: "60 / 63", transform: "translateX(-50%)", zIndex: 3 }}>
                   <Tree />
                 </div>
                 {[
                   { k: "a", left: "42%", flip: false },
                   { k: "b", left: "87%", flip: true },
                 ].map((l) => (
-                  <div key={l.k} aria-hidden className="pointer-events-none absolute" style={{ left: l.left, bottom: "59%", height: "34cqh", aspectRatio: "40 / 80", transform: `translateX(-50%) ${l.flip ? "scaleX(-1)" : ""}`, zIndex: 3 }}>
+                  <div key={l.k} aria-hidden className="pointer-events-none absolute" style={{ left: l.left, bottom: `${OBJ_BASE}%`, height: "32cqh", aspectRatio: "40 / 80", transform: `translateX(-50%) ${l.flip ? "scaleX(-1)" : ""}`, zIndex: 3 }}>
                     <StreetLamp k={l.k} />
                   </div>
                 ))}
