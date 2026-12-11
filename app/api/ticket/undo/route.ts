@@ -2,14 +2,16 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/lib/mongodb";
 import { requireBooth } from "@/lib/auth";
 
-// บัญชีซุ้ม / จุดรับตั๋วกระดาษ คืนตั๋วที่ตัวเองยิงไปแล้ว: body = { code }
-// คืน { result, code, price?, msg? }
-//  - undone    = คืนสำเร็จ ตั๋วกลับเป็น "ยังไม่ใช้" (หน้าผู้ใช้เหมือนไม่เคยถูกยิง)
-//  - not_used  = ตั๋วใบนี้ยังไม่ถูกยิง (หรือถูกคืนไปแล้ว)
-//  - not_owner = ตั๋วใบนี้ถูกยิงโดยซุ้มอื่น คืนได้เฉพาะซุ้มที่ยิง
-//  - invalid   = ไม่พบรหัสตั๋วนี้
+// บัญชีซุ้ม / จุดรับตั๋วกระดาษ คืนตั๋วที่ตัวเองยิงไปแล้ว หรือคืนเงินสดที่ตัวเองรับ: body = { code }
+// คืน { result, code, price?, cash?, msg? }
+//  - undone    = คืนสำเร็จ ตั๋วกลับเป็น "ยังไม่ใช้" (หน้าผู้ใช้เหมือนไม่เคยถูกยิง) / รายการเงินสดถูกยกเลิก (cash = true)
+//  - not_used  = ตั๋วใบนี้ยังไม่ถูกยิง (หรือถูกคืนไปแล้ว) / รายการเงินสดถูกคืนไปแล้ว
+//  - not_owner = ตั๋วหรือรายการเงินสดนี้ทำโดยซุ้มอื่น คืนได้เฉพาะซุ้มที่ทำ
+//  - invalid   = ไม่พบรหัสนี้
 // ประวัติสแกน "ok" ของใบนี้ที่ซุ้มนี้ยิงล่าสุดจะถูกเปลี่ยนเป็น "undone" (ยอดรายซุ้มไม่นับใบที่คืนแล้ว)
+// รายการเงินสด (CASH-XXXXXXXX): result "cash" → "cash_undone"
 const CODE_RE = /^PD-(BT|BP|LD)-[0-9A-F]{8}$/;
+const CASH_RE = /^CASH-[0-9A-F]{8}$/;
 
 export async function POST(req: Request) {
   const guard = await requireBooth();
@@ -19,12 +21,41 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   const code = typeof body?.code === "string" ? body.code.trim().toUpperCase().slice(0, 60) : "";
   if (!code) return NextResponse.json({ error: "ไม่พบรหัสตั๋ว" }, { status: 400 });
-  if (!CODE_RE.test(code)) return NextResponse.json({ result: "invalid", code });
 
   const db = await getDb();
   const orders = db.collection("orders");
   const scans = db.collection("scans");
   const at = new Date().toISOString();
+
+  // คืนเงินสด
+  if (CASH_RE.test(code)) {
+    const doc = await scans.findOne({ code });
+    if (!doc || (doc.result !== "cash" && doc.result !== "cash_undone")) {
+      return NextResponse.json({ result: "invalid", code });
+    }
+    if (doc.boothId !== booth.id) {
+      const who = (doc.boothName as string | undefined) ?? "ซุ้มอื่น";
+      return NextResponse.json({
+        result: "not_owner",
+        code,
+        msg: `รายการเงินสดนี้รับที่ ${who} คืนได้เฉพาะซุ้มที่รับ`,
+      });
+    }
+    if (doc.result !== "cash") {
+      return NextResponse.json({ result: "not_used", code, msg: "รายการเงินสดนี้ถูกคืนไปแล้ว" });
+    }
+    const cashAmount = typeof doc.amount === "number" ? doc.amount : 0;
+    const cr = await scans.updateOne(
+      { code, result: "cash", boothId: booth.id },
+      { $set: { result: "cash_undone", undoneAt: at } },
+    );
+    if (cr.modifiedCount !== 1) {
+      return NextResponse.json({ result: "not_used", code, msg: "รายการเงินสดนี้ถูกคืนไปแล้ว" });
+    }
+    return NextResponse.json({ result: "undone", code, price: cashAmount, cash: true });
+  }
+
+  if (!CODE_RE.test(code)) return NextResponse.json({ result: "invalid", code });
 
   const order = await orders.findOne({ code });
   if (!order) return NextResponse.json({ result: "invalid", code });

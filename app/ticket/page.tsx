@@ -18,7 +18,8 @@ type ScanResult = {
   price?: number;
   msg?: string;
 };
-type HistoryRow = { code: string; result: ResultKind; name?: string; at: string; price?: number; undone?: boolean };
+// result "cash" = รายการเงินสดที่รับหน้างาน (code = CASH-XXXXXXXX, price = จำนวนเงิน)
+type HistoryRow = { code: string; result: ResultKind | "cash"; name?: string; at: string; price?: number; undone?: boolean };
 
 type BarcodeDetectorLike = { detect: (src: CanvasImageSource) => Promise<{ rawValue: string }[]> };
 type BarcodeDetectorCtor = {
@@ -32,6 +33,8 @@ const CONFIRM_READS = 2; // กล้องต้องอ่านรหัส�
 const CONFIRM_WINDOW_MS = 1500; // ช่วงเวลาที่นับว่า "อ่านติดกัน"
 const SCAN_INTERVAL_MS = 90; // ความถี่อ่านบาร์โค้ดของ BarcodeDetector
 const CODE_RE = /^PD-B[TP]-[A-Z0-9]{4,16}$/; // รูปแบบรหัสตั๋ว (ใช้กรองเฉพาะการสแกนด้วยกล้อง)
+const CASH_QUICK = [50, 100, 150, 200, 250, 300]; // ปุ่มจำนวนเงินสดด่วน
+const CASH_MAX = 100000; // เงินสดสูงสุดต่อรายการ (ตรงกับฝั่งเซิร์ฟเวอร์)
 
 const META: Record<ResultKind, { title: string; sub: string; bg: string }> = {
   ok: { title: "ผ่าน", sub: "ตัดตั๋วแล้ว", bg: "bg-green-600" },
@@ -80,7 +83,7 @@ export default function TicketScanPage() {
 
   const [result, setResult] = useState<ScanResult | null>(null);
   const [busy, setBusy] = useState(false);
-  const [undoBusy, setUndoBusy] = useState(false); // กำลังคืนตั๋ว
+  const [undoBusy, setUndoBusy] = useState(false); // กำลังคืนตั๋ว / คืนเงินสด
   const [undoErr, setUndoErr] = useState(""); // ข้อผิดพลาดตอนคืนตั๋ว (แสดงในหน้าผล)
   const [note, setNote] = useState("");
   const [camOn, setCamOn] = useState(true); // ปุ่มเปิด/ปิดกล้อง
@@ -93,13 +96,25 @@ export default function TicketScanPage() {
   const [okCount, setOkCount] = useState(0);
   const [okAmount, setOkAmount] = useState(0);
 
+  // เงินสดหน้างาน (ผู้เล่นจ่ายเงินสดแทนการยิงบาร์โค้ด)
+  const [cashCount, setCashCount] = useState(0);
+  const [cashAmount, setCashAmount] = useState(0);
+  const [cashOpen, setCashOpen] = useState(false); // แผงกรอกเงินสด
+  const [cashInput, setCashInput] = useState("");
+  const [cashBusy, setCashBusy] = useState(false);
+  const [cashErr, setCashErr] = useState("");
+  const [cashMsg, setCashMsg] = useState(""); // ข้อความหลังบันทึกเงินสดสำเร็จ
+
   const videoRef = useRef<HTMLVideoElement>(null);
   const trackRef = useRef<MediaStreamTrack | null>(null);
   const busyRef = useRef(false);
   const resultRef = useRef<ScanResult | null>(null);
+  const cashOpenRef = useRef(false);
+  const cashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
   const pendRef = useRef<{ code: string; count: number; at: number }>({ code: "", count: 0, at: 0 });
   const scanRef = useRef<(raw: string) => void>(() => {});
+  cashOpenRef.current = cashOpen;
 
   // เช็กว่าล็อกอินซุ้มอยู่แล้วหรือยัง (cookie 12 ชั่วโมง)
   useEffect(() => {
@@ -128,7 +143,7 @@ export default function TicketScanPage() {
   const submit = useCallback(
     async (raw: string) => {
       const code = raw.trim().toUpperCase();
-      if (!code || busyRef.current || resultRef.current) return;
+      if (!code || busyRef.current || resultRef.current || cashOpenRef.current) return;
       const now = Date.now();
       if (lastRef.current.code === code && now - lastRef.current.at < COOLDOWN_MS) return;
       lastRef.current = { code, at: now };
@@ -185,10 +200,13 @@ export default function TicketScanPage() {
   );
   scanRef.current = submit;
 
-  // คืนตั๋วที่ซุ้มนี้ยิงไปแล้ว: ตั๋วกลับเป็น "ยังไม่ใช้" ฝั่งผู้ใช้ (ใช้จากหน้าผลและรายการยิงล่าสุด)
+  // คืนตั๋วที่ซุ้มนี้ยิงไปแล้ว หรือคืนเงินสดที่ซุ้มนี้รับ (code ขึ้นต้น CASH-): ตั๋วกลับเป็น "ยังไม่ใช้" ฝั่งผู้ใช้ / เงินสดถูกหักออกจากยอด
+  // ใช้จากหน้าผลและรายการล่าสุด
   async function undo(code: string) {
-    if (undoBusy || busyRef.current) return;
-    if (!window.confirm(`คืนตั๋ว ${code} ใช่ไหม?\nตั๋วจะกลับเป็นยังไม่ใช้`)) return;
+    if (undoBusy || busyRef.current || cashBusy) return;
+    const isCash = code.startsWith("CASH-");
+    const ask = isCash ? `คืนเงินสดรายการ ${code} ใช่ไหม?\nยอดเงินสดจะถูกหักออก` : `คืนตั๋ว ${code} ใช่ไหม?\nตั๋วจะกลับเป็นยังไม่ใช้`;
+    if (!window.confirm(ask)) return;
     setUndoBusy(true);
     setUndoErr("");
     setNote("");
@@ -208,16 +226,21 @@ export default function TicketScanPage() {
       }
       const data = (await res.json().catch(() => ({}))) as { result?: string; price?: number; msg?: string; error?: string };
       if (!res.ok || data.result !== "undone") {
-        fail(data.msg ?? data.error ?? "คืนตั๋วไม่สำเร็จ ลองใหม่อีกครั้ง");
+        fail(data.msg ?? data.error ?? (isCash ? "คืนเงินสดไม่สำเร็จ ลองใหม่อีกครั้ง" : "คืนตั๋วไม่สำเร็จ ลองใหม่อีกครั้ง"));
         return;
       }
       const price = typeof data.price === "number" ? data.price : 0;
-      setOkCount((n) => Math.max(0, n - 1));
-      setOkAmount((a) => Math.max(0, a - price));
+      if (isCash) {
+        setCashCount((n) => Math.max(0, n - 1));
+        setCashAmount((a) => Math.max(0, a - price));
+      } else {
+        setOkCount((n) => Math.max(0, n - 1));
+        setOkAmount((a) => Math.max(0, a - price));
+      }
       setHistory((h) => {
         let done = false;
         return h.map((row) => {
-          if (!done && row.code === code && row.result === "ok" && !row.undone) {
+          if (!done && row.code === code && (row.result === "ok" || row.result === "cash") && !row.undone) {
             done = true;
             return { ...row, undone: true };
           }
@@ -237,6 +260,67 @@ export default function TicketScanPage() {
       fail("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง");
     } finally {
       setUndoBusy(false);
+    }
+  }
+
+  // เปิด/ปิดแผงกรอกเงินสด
+  function openCash() {
+    if (busyRef.current || resultRef.current) return;
+    setCashInput("");
+    setCashErr("");
+    setCashOpen(true);
+  }
+  function closeCash() {
+    if (cashBusy) return;
+    setCashOpen(false);
+    setCashInput("");
+    setCashErr("");
+    lastRef.current.at = Date.now(); // กล้องไม่อ่านซ้ำทันทีหลังปิดแผง
+    pendRef.current = { code: "", count: 0, at: 0 };
+  }
+
+  const cashVal = Number(cashInput);
+  const cashValid = cashInput !== "" && Number.isInteger(cashVal) && cashVal > 0 && cashVal <= CASH_MAX;
+
+  // บันทึกเงินสดที่รับหน้างาน (เจ้าของซุ้มกดจำนวนเงินแล้วกดยืนยัน) ไปรวมกับยอดที่ยิงบาร์โค้ด
+  async function submitCash() {
+    if (!cashValid || cashBusy) return;
+    setCashBusy(true);
+    setCashErr("");
+    try {
+      const res = await fetch("/api/ticket/cash", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amount: cashVal }),
+      });
+      if (res.status === 401) {
+        setCashOpen(false);
+        setGate("locked");
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as { result?: string; code?: string; amount?: number; at?: string; error?: string };
+      if (!res.ok || data.result !== "cash" || !data.code) {
+        setCashErr(data.error ?? "บันทึกเงินสดไม่สำเร็จ ลองใหม่อีกครั้ง");
+        return;
+      }
+      const amount = typeof data.amount === "number" ? data.amount : cashVal;
+      setCashCount((n) => n + 1);
+      setCashAmount((a) => a + amount);
+      setHistory((h) =>
+        [{ code: data.code as string, result: "cash" as const, at: data.at ?? new Date().toISOString(), price: amount }, ...h].slice(0, 8),
+      );
+      tone(true);
+      setCashOpen(false);
+      setCashInput("");
+      lastRef.current.at = Date.now();
+      pendRef.current = { code: "", count: 0, at: 0 };
+      setCashMsg(`บันทึกเงินสด ${baht(amount)} แล้ว`);
+      if (cashTimer.current) clearTimeout(cashTimer.current);
+      cashTimer.current = setTimeout(() => setCashMsg(""), 4000);
+    } catch {
+      setCashErr("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง");
+    } finally {
+      setCashBusy(false);
     }
   }
 
@@ -416,6 +500,13 @@ export default function TicketScanPage() {
     t.applyConstraints({ advanced: [{ zoom } as unknown as MediaTrackConstraintSet] }).catch(() => {});
   }, [zoom, zoomCap]);
 
+  // ล้าง timer ข้อความเงินสดตอนออกจากหน้า
+  useEffect(() => {
+    return () => {
+      if (cashTimer.current) clearTimeout(cashTimer.current);
+    };
+  }, []);
+
   async function unlock(e: FormEvent) {
     e.preventDefault();
     if (!user.trim() || !pw || pwBusy) return;
@@ -434,6 +525,9 @@ export default function TicketScanPage() {
         setBooth((data.booth as BoothInfo | undefined) ?? null);
         setOkCount(0);
         setOkAmount(0);
+        setCashCount(0);
+        setCashAmount(0);
+        setCashMsg("");
         setHistory([]);
         setGate("ok");
       }
@@ -450,6 +544,12 @@ export default function TicketScanPage() {
     setHistory([]);
     setOkCount(0);
     setOkAmount(0);
+    setCashCount(0);
+    setCashAmount(0);
+    setCashOpen(false);
+    setCashInput("");
+    setCashErr("");
+    setCashMsg("");
     setCamOn(true);
     setBooth(null);
     setUser("");
@@ -527,9 +627,19 @@ export default function TicketScanPage() {
           <div className="min-w-0">
             <p className="text-xs font-semibold text-white/60">สแกนรับตั๋ว</p>
             <h1 className="truncate text-2xl font-bold">{booth?.name ?? "สแกนรับตั๋ว"}</h1>
-            <p className="mt-0.5 text-xs text-white/60">
-              ผ่านแล้วรอบนี้ {okCount} ใบ{isPaperBooth ? "" : ` · ${baht(okAmount)}`}
-            </p>
+            {isPaperBooth ? (
+              <p className="mt-0.5 text-xs text-white/60">ผ่านแล้วรอบนี้ {okCount} ใบ</p>
+            ) : (
+              <div className="mt-0.5 text-xs text-white/60">
+                <p>
+                  ยิงบาร์โค้ด {okCount} ใบ · {baht(okAmount)}
+                </p>
+                <p>
+                  เงินสด {cashCount} ครั้ง · {baht(cashAmount)}
+                </p>
+                <p className="font-bold text-white/90">รวมรอบนี้ {baht(okAmount + cashAmount)}</p>
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -598,6 +708,23 @@ export default function TicketScanPage() {
           </p>
         )}
 
+        {cashMsg && (
+          <p role="status" className="mt-3 text-center text-sm font-semibold text-green-500">
+            ✓ {cashMsg}
+          </p>
+        )}
+
+        {!isPaperBooth && (
+          <button
+            type="button"
+            onClick={openCash}
+            disabled={busy || undoBusy}
+            className="mt-4 min-h-14 w-full rounded-2xl bg-green-600 px-5 py-3 text-base font-bold text-white disabled:opacity-50"
+          >
+            รับเงินสด (ไม่ยิงบาร์โค้ด)
+          </button>
+        )}
+
         <form
           className="mt-4 flex gap-2"
           onSubmit={(e) => {
@@ -636,18 +763,20 @@ export default function TicketScanPage() {
                 <li key={`${h.code}-${h.at}-${i}`} className="flex items-center justify-between gap-3 rounded-2xl bg-[#1f1f1f] px-4 py-3">
                   <div className="min-w-0">
                     <p className="truncate font-mono text-xs font-bold">{h.code}</p>
-                    <p className="truncate text-xs text-white/50">{h.name ?? "-"}</p>
+                    <p className="truncate text-xs text-white/50">
+                      {h.result === "cash" ? `เงินสด ${baht(h.price ?? 0)}` : (h.name ?? "-")}
+                    </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    {h.result === "ok" && !h.undone && (
+                    {(h.result === "ok" || h.result === "cash") && !h.undone && (
                       <button
                         type="button"
                         onClick={() => undo(h.code)}
-                        disabled={undoBusy || busy}
-                        aria-label={`คืนตั๋ว ${h.code}`}
+                        disabled={undoBusy || busy || cashBusy}
+                        aria-label={h.result === "cash" ? `คืนเงินสด ${h.code}` : `คืนตั๋ว ${h.code}`}
                         className="min-h-9 rounded-full border border-white/40 px-3 py-1 text-xs font-bold disabled:opacity-50"
                       >
-                        คืนตั๋ว
+                        {h.result === "cash" ? "คืนเงินสด" : "คืนตั๋ว"}
                       </button>
                     )}
                     <span
@@ -656,12 +785,14 @@ export default function TicketScanPage() {
                           ? "bg-white/20 text-white"
                           : h.result === "ok"
                             ? "bg-green-600 text-white"
-                            : h.result === "wrong_type"
-                              ? "bg-amber-500 text-black"
-                              : "bg-red-600 text-white"
+                            : h.result === "cash"
+                              ? "bg-sky-600 text-white"
+                              : h.result === "wrong_type"
+                                ? "bg-amber-500 text-black"
+                                : "bg-red-600 text-white"
                       }`}
                     >
-                      {h.undone ? "คืนแล้ว" : META[h.result].title}
+                      {h.undone ? "คืนแล้ว" : h.result === "cash" ? "เงินสด" : META[h.result].title}
                     </span>
                   </div>
                 </li>
@@ -670,6 +801,80 @@ export default function TicketScanPage() {
           </section>
         )}
       </main>
+
+      {cashOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="รับเงินสด"
+          className="fixed inset-0 z-40 flex items-end justify-center bg-black/70 p-3 sm:items-center"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-[#1f1f1f] p-5">
+            <h2 className="text-xl font-bold">รับเงินสด</h2>
+            <p className="mt-1 text-xs text-white/60">ผู้เล่นจ่ายเงินสดแทนการยิงบาร์โค้ด กดจำนวนเงินหรือกรอกเอง แล้วกดยืนยัน</p>
+
+            <p className="mt-4 text-center text-5xl font-extrabold">{cashValid ? baht(cashVal) : "฿0"}</p>
+
+            <div className="mt-4 grid grid-cols-3 gap-2">
+              {CASH_QUICK.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => {
+                    setCashInput(String(v));
+                    setCashErr("");
+                  }}
+                  aria-pressed={cashInput === String(v)}
+                  className={`min-h-12 rounded-xl text-base font-bold ${
+                    cashInput === String(v) ? "bg-white text-black" : "border border-white/30 text-white"
+                  }`}
+                >
+                  {baht(v)}
+                </button>
+              ))}
+            </div>
+
+            <input
+              value={cashInput}
+              onChange={(e) => {
+                setCashInput(e.target.value.replace(/\D/g, "").slice(0, 6));
+                setCashErr("");
+              }}
+              placeholder="กรอกจำนวนเงินเอง (บาท)"
+              aria-label="จำนวนเงินสด (บาท)"
+              inputMode="numeric"
+              autoComplete="off"
+              enterKeyHint="done"
+              className={`${inputCls} mt-3`}
+            />
+
+            {cashErr && (
+              <p role="alert" className="mt-3 text-sm font-medium text-red-500">
+                {cashErr}
+              </p>
+            )}
+
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={closeCash}
+                disabled={cashBusy}
+                className="min-h-14 flex-1 rounded-2xl border border-white/40 py-3 text-base font-bold disabled:opacity-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={submitCash}
+                disabled={!cashValid || cashBusy}
+                className="min-h-14 flex-[1.6] rounded-2xl bg-green-600 py-3 text-base font-bold text-white disabled:opacity-50"
+              >
+                {cashBusy ? "กำลังบันทึก..." : cashValid ? `ยืนยันรับเงินสด ${baht(cashVal)}` : "ยืนยันรับเงินสด"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {result && meta && (
         <div

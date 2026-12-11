@@ -70,9 +70,12 @@ type Summary = {
 };
 // จำนวนตั๋วที่ขายแล้ว (อนุมัติแล้วเท่านั้น) จาก /api/stats เดียวกับหน้าหลัก: booth = ชุด / lucky = ใบ
 type Sold = { booth: number; lucky: number };
-// ยอดตั๋วที่ถูกยิงบาร์โค้ด (ยิงผ่าน ทุกซุ้มเล่นรวมกัน ไม่นับจุดรับตั๋วกระดาษ) ใช้ในหน้าสรุปยอด
-type ScanSum = { count: number; amount: number };
-// ประวัติการยิงบาร์โค้ดตั๋วเข้างาน (มาจากหน้า /ticket ของแต่ละซุ้ม)
+// ยอดที่ซุ้มเก็บหน้างาน (ทุกซุ้มเล่นรวมกัน ไม่นับจุดรับตั๋วกระดาษ) ใช้ในหน้าสรุปยอด
+// count / amount = ตั๋วที่ถูกยิงบาร์โค้ด (ยิงผ่าน) / cashCount / cashAmount = เงินสดที่รับหน้างานแทนการยิงบาร์โค้ด
+type ScanSum = { count: number; amount: number; cashCount: number; cashAmount: number };
+// จุดเริ่มนับเงินสดหน้างาน: resetAt = เวลาที่รีเซ็ตล่าสุด (null = นับตั้งแต่เริ่มต้น) / canUndo = ย้อนกลับการรีเซ็ตได้
+type CashMeta = { resetAt: string | null; canUndo: boolean };
+// ประวัติการยิงบาร์โค้ดตั๋วเข้างาน + เงินสดหน้างาน (มาจากหน้า /ticket ของแต่ละซุ้ม)
 type ScanRow = {
   id: string;
   code: string;
@@ -89,17 +92,28 @@ type ScanRow = {
   boothName: string | null;
   amount: number | null;
 };
-// สรุปรายซุ้ม: count = จำนวนตั๋วที่ยิงผ่าน / amount = เงินรวมที่ซุ้มนั้นยิงได้ / rejected = ยิงไม่ผ่านกี่ครั้ง
+// สรุปรายซุ้ม: count / amount = ตั๋วที่ยิงบาร์โค้ดผ่าน / cashCount / cashAmount = เงินสดที่รับหน้างาน / rejected = ยิงไม่ผ่านกี่ครั้ง
 type BoothStat = {
   id: string;
   name: string;
   kind: "play" | "paper";
   count: number;
   amount: number;
+  cashCount: number;
+  cashAmount: number;
   rejected: number;
   lastAt: string | null;
 };
-type ScanData = { total: number; rejected: number; booths: BoothStat[]; scans: ScanRow[] };
+type ScanData = {
+  total: number;
+  rejected: number;
+  cashCount: number;
+  cashAmount: number;
+  cashResetAt?: string | null;
+  cashCanUndo?: boolean;
+  booths: BoothStat[];
+  scans: ScanRow[];
+};
 // ผู้ใช้ที่ถูกแบนอยู่ (อัตโนมัติจากสลิปไม่ผ่าน หรือ admin แบนเอง) payment = รายการ + สลิปที่ทำให้ถูกแบน
 type BanRow = {
   id: string;
@@ -166,9 +180,12 @@ const BANKS: Record<string, string> = {
 };
 const SCAN_LABEL: Record<string, { label: string; cls: string }> = {
   ok: { label: "ผ่าน", cls: "bg-green-600 text-white" },
+  cash: { label: "เงินสด", cls: "bg-sky-600 text-white" },
   duplicate: { label: "ซ้ำ (ใช้แล้ว)", cls: "bg-red-600 text-white" },
   wrong_type: { label: "ตั๋วผิดประเภท", cls: "bg-yellow-400 text-[#14402c]" },
   invalid: { label: "ไม่พบตั๋ว", cls: "bg-red-600 text-white" },
+  undone: { label: "คืนตั๋วแล้ว", cls: "bg-[#e3ecd6] text-[#4d6652]" },
+  cash_undone: { label: "คืนเงินสดแล้ว", cls: "bg-[#e3ecd6] text-[#4d6652]" },
 };
 
 // เอฟเฟกต์ทั้งหมดของหน้า admin (เลื่อนเข้า / เปิดรายละเอียด / ติกถูก / เมนูกระพริบตอนการ์ดลอยมาถึง) ปิดเองถ้าเครื่องตั้งลดการเคลื่อนไหว
@@ -395,6 +412,9 @@ export default function AdminPage() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [sold, setSold] = useState<Sold | null>(null);
   const [scanSum, setScanSum] = useState<ScanSum | null>(null);
+  const [cashMeta, setCashMeta] = useState<CashMeta>({ resetAt: null, canUndo: false });
+  const [cashConfirm, setCashConfirm] = useState(false); // กำลังยืนยันรีเซ็ตยอดเงินสดหน้างาน
+  const [cashBusy, setCashBusy] = useState(false);
   const [scanData, setScanData] = useState<ScanData | null>(null);
   const [banList, setBanList] = useState<BanRow[] | null>(null);
   const [spinList, setSpinList] = useState<SpinWinner[] | null>(null);
@@ -508,7 +528,7 @@ export default function AdminPage() {
         } else if (current === "summary") {
           setSummary((await extraRes.json()) as Summary);
           // จำนวนตั๋วที่ขายแล้ว (อนุมัติแล้วเท่านั้น) ใช้แหล่งเดียวกับหน้าหลัก
-          // + ยอดตั๋วที่ถูกยิงบาร์โค้ด (ทุกซุ้มรวมกัน แบบเดียวกับแถบ "สแกนตั๋ว")
+          // + ยอดตั๋วที่ถูกยิงบาร์โค้ดและเงินสดหน้างาน (ทุกซุ้มรวมกัน แบบเดียวกับแถบ "สแกนตั๋ว")
           const [st, sc] = await Promise.all([
             fetch("/api/stats", { cache: "no-store" }).catch(() => null),
             fetch("/api/admin/scans", { cache: "no-store" }).catch(() => null),
@@ -528,13 +548,18 @@ export default function AdminPage() {
               setScanSum({
                 count: play.reduce((s, b) => s + b.count, 0),
                 amount: play.reduce((s, b) => s + b.amount, 0),
+                cashCount: play.reduce((s, b) => s + (b.cashCount ?? 0), 0),
+                cashAmount: play.reduce((s, b) => s + (b.cashAmount ?? 0), 0),
               });
+              setCashMeta({ resetAt: d.cashResetAt ?? null, canUndo: !!d.cashCanUndo });
             }
           } catch {
             /* ข้ามได้ รอบหน้าลองใหม่ */
           }
         } else if (current === "scans") {
-          setScanData((await extraRes.json()) as ScanData);
+          const d = (await extraRes.json()) as ScanData;
+          setScanData(d);
+          setCashMeta({ resetAt: d.cashResetAt ?? null, canUndo: !!d.cashCanUndo });
         } else if (current === "spin") {
           setSpinList(((await extraRes.json()) as { winners: SpinWinner[] }).winners);
         } else {
@@ -641,6 +666,8 @@ export default function AdminPage() {
     setSummary(null);
     setSold(null);
     setScanSum(null);
+    setCashMeta({ resetAt: null, canUndo: false });
+    setCashConfirm(false);
     setScanData(null);
     setBanList(null);
     setSpinList(null);
@@ -773,6 +800,33 @@ export default function AdminPage() {
     load();
   }
 
+  // รีเซ็ตยอดเงินสดหน้างาน (ตั้งจุดเริ่มนับใหม่ ไม่ลบประวัติสแกน) / ย้อนกลับการรีเซ็ตครั้งล่าสุด
+  async function cashAction(action: "reset" | "undo") {
+    if (cashBusy) return;
+    setCashBusy(true);
+    setNote("");
+    try {
+      const res = await fetch("/api/admin/cash-reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 || res.status === 403) {
+        setGate("locked");
+      } else if (!res.ok) {
+        setNote(data.error ?? (action === "reset" ? "รีเซ็ตยอดเงินสดไม่สำเร็จ" : "ย้อนกลับไม่สำเร็จ"));
+      } else {
+        setCashMeta({ resetAt: data.resetAt ?? null, canUndo: !!data.canUndo });
+      }
+    } catch {
+      setNote("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้");
+    }
+    setCashBusy(false);
+    setCashConfirm(false);
+    load();
+  }
+
   // ส่งออก Excel หน้าสรุปยอด (สร้างในเบราว์เซอร์): ชีต "สรุป" = ตัวเลขสรุปทั้งหมด / ชีต "ยอดรายวัน" = ตารางยอดขายรายวัน
   // + ชีตรายการ "อนุมัติแล้ว" / "อัตโนมัติ" / "ปฏิเสธ" / "ถูกแบน" (ดึงจาก API เดียวกับแต่ละแถบ แต่ใส่ all=1 เพื่อดึงครบทุกรายการ ไม่ติดลิมิตหน้าเว็บ)
   async function exportExcel() {
@@ -782,7 +836,7 @@ export default function AdminPage() {
     try {
       const XLSX = await import("xlsx");
       const wb = XLSX.utils.book_new();
-      const grand = scanSum ? summary.total.amount + scanSum.amount : "";
+      const grand = scanSum ? summary.total.amount + scanSum.amount + scanSum.cashAmount : "";
 
       const sumRows: (string | number)[][] = [
         ["สรุปยอดขาย Payday Park"],
@@ -793,7 +847,8 @@ export default function AdminPage() {
         ["จำนวนผู้ซื้อ", summary.buyers, "คน", ""],
         ["ออเดอร์ที่อนุมัติแล้ว", summary.orders, "ออเดอร์", ""],
         ["ยอดตั๋วที่ถูกยิงบาร์โค้ด (ทุกซุ้มรวมกัน)", scanSum ? scanSum.count : "", "ใบ", scanSum ? scanSum.amount : ""],
-        ["ยอดเงินรวมทั้งหมด + ยอดยิงบาร์โค้ด", "", "", grand],
+        ["ยอดเงินสดหน้างาน (ทุกซุ้มรวมกัน)", scanSum ? scanSum.cashCount : "", "ครั้ง", scanSum ? scanSum.cashAmount : ""],
+        ["ยอดเงินรวมทั้งหมด + ยอดยิงบาร์โค้ด + เงินสดหน้างาน", "", "", grand],
         ["ตั๋วเข้างาน (ซุ้ม)", summary.booth.count, "ใบ", summary.booth.amount],
         ["ตั๋ว Lucky Draw", summary.lucky.count, "ใบ", summary.lucky.amount],
         ["แพ็ค Lucky Draw Pre-order", summary.pack.count, "แพ็ค", summary.pack.amount],
@@ -1094,11 +1149,13 @@ export default function AdminPage() {
               ? "อนุมัติอัตโนมัติ"
               : "ตรวจสลิป";
 
-  // เงินรวมที่ทุกซุ้มยิงได้ (ไม่นับจุดรับตั๋วกระดาษ เพราะไม่มีมูลค่า)
+  // เงินรวมที่ทุกซุ้มยิงบาร์โค้ดได้ (ไม่นับจุดรับตั๋วกระดาษ เพราะไม่มีมูลค่า)
   const boothTotal = scanData ? scanData.booths.reduce((s, b) => s + b.amount, 0) : 0;
+  // เงินสดที่ทุกซุ้มรับหน้างาน
+  const cashTotal = scanData ? scanData.booths.reduce((s, b) => s + (b.cashAmount ?? 0), 0) : 0;
 
-  // หน้าสรุปยอด: ผลรวม = ยอดเงินรวมทั้งหมด (total.amount) + ยอดตั๋วที่ถูกยิงบาร์โค้ด
-  const grandTotal = (summary?.total.amount ?? 0) + (scanSum?.amount ?? 0);
+  // หน้าสรุปยอด: ผลรวม = ยอดเงินรวมทั้งหมด (total.amount) + ยอดตั๋วที่ถูกยิงบาร์โค้ด + เงินสดหน้างาน
+  const grandTotal = (summary?.total.amount ?? 0) + (scanSum?.amount ?? 0) + (scanSum?.cashAmount ?? 0);
 
   // รายชื่อที่กรองตามคำค้นหา (ชื่อ / รหัสพนักงาน / แผนก / เบอร์โทร ฯลฯ)
   const q = query.trim();
@@ -1137,6 +1194,7 @@ export default function AdminPage() {
     setEditFile(null);
     setEditMsg("");
     setDelConfirm(null);
+    setCashConfirm(false);
     closeReset();
     setResetMsg("");
     setMenuOpen(false);
@@ -1888,9 +1946,9 @@ export default function AdminPage() {
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-[#4d6652] sm:text-sm">
                   {tab === "summary"
-                    ? "ยอดขายนับจากรายการที่อนุมัติแล้วเท่านั้น รายการที่รอตรวจแสดงแยกไว้ต่างหาก ยอดยิงบาร์โค้ดนับจากตั๋วที่ยิงผ่านทุกซุ้ม (ไม่นับจุดรับตั๋วกระดาษ)"
+                    ? "ยอดขายนับจากรายการที่อนุมัติแล้วเท่านั้น รายการที่รอตรวจแสดงแยกไว้ต่างหาก ยอดยิงบาร์โค้ดและเงินสดหน้างานนับจากตั๋วที่ยิงผ่าน / เงินสดที่ซุ้มรับทุกซุ้ม (ไม่นับจุดรับตั๋วกระดาษ และไม่นับรายการที่คืนแล้ว)"
                     : tab === "scans"
-                      ? "ประวัติการยิงบาร์โค้ดตั๋วเข้างานจากหน้า /ticket แยกตามบัญชีซุ้ม ดูได้ว่าซุ้มไหนยิงให้ใคร เวลาไหน และรวมเป็นเงินเท่าไหร่ ตั๋ว 1 ใบยิงผ่านได้ครั้งเดียว ครั้งต่อไปจะขึ้นว่าซ้ำ"
+                      ? "ประวัติการยิงบาร์โค้ดตั๋วเข้างานและเงินสดหน้างานจากหน้า /ticket แยกตามบัญชีซุ้ม ดูได้ว่าซุ้มไหนยิง/รับเงินสดให้ใคร เวลาไหน และรวมเป็นเงินเท่าไหร่ (แยกเงินยิงบาร์โค้ดกับเงินสด) ตั๋ว 1 ใบยิงผ่านได้ครั้งเดียว ครั้งต่อไปจะขึ้นว่าซ้ำ"
                       : tab === "spin"
                         ? "รายชื่อผู้ที่ถูกรางวัลจากตู้สุ่ม (หน้า /spin) ทุกรอบ เรียงคนที่ได้ล่าสุดขึ้นก่อน อันดับคือลำดับที่ได้รางวัล (คนแรก = อันดับ 1)"
                         : tab === "bans"
@@ -1930,15 +1988,27 @@ export default function AdminPage() {
                         tone="accent"
                       />
                       <Stat
-                        title="ยอดเงินรวมทั้งหมด + ยอดยิงบาร์โค้ด"
+                        title="ยอดเงินรวมทั้งหมด + ยิงบาร์โค้ด + เงินสด"
                         value={scanSum ? baht(grandTotal) : "–"}
-                        sub={`ยอดเงินรวมทั้งหมด ${baht(summary.total.amount)} + ยิงบาร์โค้ด ${scanSum ? baht(scanSum.amount) : "–"}`}
+                        sub={`ยอดเงินรวมทั้งหมด ${baht(summary.total.amount)} + ยิงบาร์โค้ด ${scanSum ? baht(scanSum.amount) : "–"} + เงินสด ${scanSum ? baht(scanSum.cashAmount) : "–"}`}
                         tone="dark"
                       />
                       <Stat
                         title="ยอดตั๋วที่ถูกยิงบาร์โค้ด"
                         value={scanSum ? baht(scanSum.amount) : "–"}
                         sub={scanSum ? `${num(scanSum.count)} ใบ · ยิงผ่าน ทุกซุ้มรวมกัน` : "กำลังโหลด..."}
+                        tone="accent"
+                      />
+                      <Stat
+                        title="ยอดเงินสดหน้างาน"
+                        value={scanSum ? baht(scanSum.cashAmount) : "–"}
+                        sub={
+                          scanSum
+                            ? `${num(scanSum.cashCount)} ครั้ง · ซุ้มรับเงินสดแทนการยิงบาร์โค้ด${
+                                cashMeta.resetAt ? ` · นับตั้งแต่ ${fmtSec(cashMeta.resetAt)}` : ""
+                              }`
+                            : "กำลังโหลด..."
+                        }
                         tone="accent"
                       />
                       <Stat
@@ -1972,6 +2042,63 @@ export default function AdminPage() {
                         sub={`รวม ${baht(summary.pending.amount)}`}
                       />
                       <Stat title="ถูกปฏิเสธ" value={`${num(summary.rejected)} รายการ`} />
+                    </div>
+
+                    {/* รีเซ็ตยอดเงินสดหน้างาน: ตั้งจุดเริ่มนับใหม่ ไม่ลบประวัติสแกน ย้อนกลับได้ */}
+                    <div className="admin-card-in mt-4 rounded-3xl border border-[#e3ecd6] bg-white p-4 sm:p-5">
+                      <p className="text-sm font-bold sm:text-base">รีเซ็ตยอดเงินสดหน้างาน</p>
+                      <p className="mt-1 text-xs text-[#4d6652] sm:text-sm">
+                        {cashMeta.resetAt
+                          ? `ตอนนี้นับเงินสดตั้งแต่ ${fmtSec(cashMeta.resetAt)}`
+                          : "ยังไม่เคยรีเซ็ต (นับตั้งแต่เริ่มต้น)"}{" "}
+                        · ประวัติสแกนไม่ถูกลบ และย้อนกลับได้
+                      </p>
+                      {cashConfirm ? (
+                        <div className="admin-fade-down mt-3">
+                          <p className="text-xs font-semibold text-red-600 sm:text-sm">
+                            ยอดเงินสดหน้างานของทุกซุ้มจะเริ่มนับใหม่จาก ฿0 ตั้งแต่ตอนนี้ ใช่ไหม
+                          </p>
+                          <div className="mt-2 flex gap-2">
+                            <button
+                              type="button"
+                              disabled={cashBusy}
+                              onClick={() => setCashConfirm(false)}
+                              className="min-h-12 flex-1 rounded-2xl border border-[#14402c] py-3 text-sm font-semibold transition active:scale-[0.97] disabled:opacity-60"
+                            >
+                              ยกเลิก
+                            </button>
+                            <button
+                              type="button"
+                              disabled={cashBusy}
+                              onClick={() => cashAction("reset")}
+                              className="min-h-12 flex-[1.4] rounded-2xl bg-red-600 py-3 text-sm font-bold text-white transition active:scale-[0.97] disabled:opacity-60"
+                            >
+                              {cashBusy ? "กำลังรีเซ็ต..." : "ยืนยันรีเซ็ตยอดเงินสด"}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={cashBusy || !scanSum}
+                            onClick={() => setCashConfirm(true)}
+                            className="min-h-11 rounded-full border border-red-600 bg-red-50 px-5 py-2.5 text-xs font-bold text-red-700 transition active:scale-95 disabled:opacity-60 sm:text-sm"
+                          >
+                            รีเซ็ตยอดเงินสดหน้างาน
+                          </button>
+                          {cashMeta.canUndo && (
+                            <button
+                              type="button"
+                              disabled={cashBusy}
+                              onClick={() => cashAction("undo")}
+                              className="min-h-11 rounded-full border border-[#14402c] bg-white px-5 py-2.5 text-xs font-bold transition active:scale-95 disabled:opacity-60 sm:text-sm"
+                            >
+                              {cashBusy ? "กำลังย้อนกลับ..." : "ย้อนกลับการรีเซ็ต"}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="admin-card-in mt-5 overflow-hidden rounded-3xl border border-[#e3ecd6] bg-white">
@@ -2106,9 +2233,17 @@ export default function AdminPage() {
                   </div>
                 ) : (
                   <section className="mt-5 sm:mt-6">
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
                       <Stat title="ตั๋วที่ยิงผ่านแล้ว" value={`${num(scanData.total)} ใบ`} sub="ทุกซุ้มรวมกัน" tone="dark" />
-                      <Stat title="เงินรวมที่ซุ้มยิงได้" value={baht(boothTotal)} sub="ตั๋วเล่นซุ้ม ทุกซุ้มรวมกัน" tone="accent" />
+                      <Stat title="เงินที่ยิงบาร์โค้ด" value={baht(boothTotal)} sub="ตั๋วเล่นซุ้ม ทุกซุ้มรวมกัน" tone="accent" />
+                      <Stat
+                        title="เงินสดหน้างาน"
+                        value={baht(cashTotal)}
+                        sub={`${num(scanData.cashCount ?? 0)} ครั้ง · รวมกับเงินยิงบาร์โค้ด ${baht(boothTotal + cashTotal)}${
+                          cashMeta.resetAt ? ` · นับตั้งแต่ ${fmtSec(cashMeta.resetAt)}` : ""
+                        }`}
+                        tone="accent"
+                      />
                       <Stat title="ยิงไม่ผ่าน" value={`${num(scanData.rejected)} ครั้ง`} sub="ซ้ำ / ผิดประเภท / ไม่พบ" />
                     </div>
 
@@ -2130,12 +2265,17 @@ export default function AdminPage() {
                             </p>
                           ) : (
                             <>
-                              <p className="mt-2 text-2xl font-extrabold sm:text-3xl">{baht(b.amount)}</p>
-                              <p className="mt-1 text-sm font-semibold text-[#4d6652]">{num(b.count)} ใบ</p>
+                              <p className="mt-2 text-2xl font-extrabold sm:text-3xl">{baht(b.amount + (b.cashAmount ?? 0))}</p>
+                              <p className="mt-1 text-sm font-semibold text-[#4d6652]">
+                                ยิงบาร์โค้ด {baht(b.amount)} ({num(b.count)} ใบ)
+                              </p>
+                              <p className="mt-0.5 text-sm font-semibold text-[#4d6652]">
+                                เงินสด {baht(b.cashAmount ?? 0)} ({num(b.cashCount ?? 0)} ครั้ง)
+                              </p>
                             </>
                           )}
                           <p className="mt-2 text-[11px] text-[#6b7f6f] sm:text-xs">
-                            ยิงไม่ผ่าน {num(b.rejected)} ครั้ง · ยิงล่าสุด {fmtSec(b.lastAt)}
+                            ยิงไม่ผ่าน {num(b.rejected)} ครั้ง · ล่าสุด {fmtSec(b.lastAt)}
                           </p>
                         </div>
                       ))}
@@ -2182,14 +2322,21 @@ export default function AdminPage() {
                             <tbody>
                               {scanRows.map((s) => {
                                 const r = SCAN_LABEL[s.result] ?? { label: s.result, cls: "bg-[#e3ecd6] text-[#14402c]" };
+                                const isCash = s.result === "cash" || s.result === "cash_undone";
                                 return (
                                   <tr key={s.id} className="border-t border-[#e3ecd6] align-top transition-colors hover:bg-[#f8fbf3]">
                                     <td className="whitespace-nowrap px-4 py-2.5 font-semibold">{fmtSec(s.at)}</td>
                                     <td className="px-2 py-2.5 font-semibold">{s.boothName ?? "-"}</td>
                                     <td className="px-2 py-2.5">
-                                      <p className="font-semibold">{s.name ?? "-"}</p>
-                                      {s.phone && <p className="text-[#4d6652]">{s.phone}</p>}
-                                      {orgText(s) && <p className="text-[#6b7f6f]">{orgText(s)}</p>}
+                                      {isCash ? (
+                                        <p className="font-semibold">รับเงินสดหน้างาน</p>
+                                      ) : (
+                                        <>
+                                          <p className="font-semibold">{s.name ?? "-"}</p>
+                                          {s.phone && <p className="text-[#4d6652]">{s.phone}</p>}
+                                          {orgText(s) && <p className="text-[#6b7f6f]">{orgText(s)}</p>}
+                                        </>
+                                      )}
                                     </td>
                                     <td className="px-2 py-2.5">
                                       <p className="break-all font-mono">{s.code}</p>
@@ -2198,7 +2345,11 @@ export default function AdminPage() {
                                       )}
                                     </td>
                                     <td className="whitespace-nowrap px-2 py-2.5 text-right font-bold">
-                                      {s.result === "ok" && s.amount !== null ? (s.amount > 0 ? baht(s.amount) : "ไม่มีมูลค่า") : "-"}
+                                      {(s.result === "ok" || s.result === "cash") && s.amount !== null
+                                        ? s.amount > 0
+                                          ? baht(s.amount)
+                                          : "ไม่มีมูลค่า"
+                                        : "-"}
                                     </td>
                                     <td className="px-4 py-2.5 text-right">
                                       <span className={`inline-block whitespace-nowrap rounded-full px-3 py-1 font-bold ${r.cls}`}>

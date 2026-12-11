@@ -22,12 +22,21 @@ function orgOfUser(u: Document | undefined) {
   };
 }
 
+// ยิงไม่ผ่าน = ซ้ำ / ผิดประเภท / ไม่พบ (ไม่นับรายการที่คืนตั๋ว/คืนเงินสดแล้ว)
+const REJECT_RESULTS = ["duplicate", "wrong_type", "invalid"];
+
+// จุดเริ่มนับยอดเงินสดหน้างาน (ตั้งจาก /api/admin/cash-reset) เงินสดที่รับก่อนเวลานี้ไม่นับในยอด แต่ยังอยู่ในประวัติ
+type CashDoc = { _id: string; at: string | null; prev: (string | null)[] };
+
 // ประวัติการยิงตั๋วเข้างานสำหรับหน้า admin: ?limit=200 (สูงสุด 500) &booth=<id ซุ้ม> (กรองเฉพาะซุ้ม)
-// คืน { total, rejected, booths, scans }
-//  - total    = จำนวนตั๋วที่ยิงสำเร็จ (result = "ok") ทุกซุ้มรวมกัน
-//  - rejected = จำนวนครั้งที่ยิงแล้วไม่ผ่าน (ซ้ำ / ผิดประเภท / ไม่พบ)
-//  - booths   = สรุปรายซุ้ม [{ id, name, kind, count, amount, rejected, lastAt }] (amount = เงินรวมที่ซุ้มนั้นยิงได้)
-//  - scans    = ประวัติล่าสุด (ซุ้มไหน ยิงให้ใคร เวลาไหน มูลค่าเท่าไหร่ + รหัสพนักงาน/บริษัท/แผนกของเจ้าของตั๋ว)
+// คืน { total, rejected, cashCount, cashAmount, cashResetAt, cashCanUndo, booths, scans }
+//  - total      = จำนวนตั๋วที่ยิงสำเร็จ (result = "ok") ทุกซุ้มรวมกัน
+//  - rejected   = จำนวนครั้งที่ยิงแล้วไม่ผ่าน (ซ้ำ / ผิดประเภท / ไม่พบ)
+//  - cashCount / cashAmount = จำนวนครั้ง / เงินรวมที่ซุ้มรับเป็นเงินสด (result = "cash" ไม่นับที่คืนแล้ว และไม่นับก่อนจุดรีเซ็ต)
+//  - cashResetAt = เวลาที่เริ่มนับเงินสดใหม่ (null = นับตั้งแต่เริ่มต้น) / cashCanUndo = ย้อนกลับการรีเซ็ตได้ไหม
+//  - booths     = สรุปรายซุ้ม [{ id, name, kind, count, amount, cashCount, cashAmount, rejected, lastAt }]
+//                 (amount = เงินที่ยิงบาร์โค้ด, cashAmount = เงินสด)
+//  - scans      = ประวัติล่าสุด (ซุ้มไหน ยิง/รับเงินสดให้ใคร เวลาไหน มูลค่าเท่าไหร่ + รหัสพนักงาน/บริษัท/แผนกของเจ้าของตั๋ว)
 export async function GET(req: Request) {
   const guard = await requireAdmin();
   if (!guard.ok) {
@@ -43,39 +52,61 @@ export async function GET(req: Request) {
   const db = await getDb();
   const scans = db.collection("scans");
 
+  const cashDoc = await db.collection<CashDoc>("settings").findOne({ _id: "cashReset" });
+  const cashResetAt = cashDoc?.at ?? null;
+  const cashCanUndo = (cashDoc?.prev.length ?? 0) > 0;
+
+  // เงินสดที่รับก่อนจุดรีเซ็ตไม่นับ (at เป็น ISO string เทียบตามตัวอักษรได้)
+  const pipeline: Document[] = [];
+  if (cashResetAt) pipeline.push({ $match: { $nor: [{ result: "cash", at: { $lt: cashResetAt } }] } });
+  pipeline.push({
+    $group: {
+      _id: { b: "$boothId", r: "$result" },
+      count: { $sum: 1 },
+      amount: { $sum: { $ifNull: ["$amount", 0] } },
+      lastAt: { $max: "$at" },
+    },
+  });
+
   const [total, rejected, docs, grouped] = await Promise.all([
     scans.countDocuments({ result: "ok" }),
-    scans.countDocuments({ result: { $ne: "ok" } }),
+    scans.countDocuments({ result: { $in: REJECT_RESULTS } }),
     scans.find(filter).sort({ at: -1 }).limit(limit).toArray(),
-    scans
-      .aggregate([
-        {
-          $group: {
-            _id: { b: "$boothId", ok: { $eq: ["$result", "ok"] } },
-            count: { $sum: 1 },
-            amount: { $sum: { $ifNull: ["$amount", 0] } },
-            lastAt: { $max: "$at" },
-          },
-        },
-      ])
-      .toArray(),
+    scans.aggregate(pipeline).toArray(),
   ]);
 
-  const stat = new Map<string, { count: number; amount: number; rejected: number; lastAt: string | null }>();
+  const stat = new Map<
+    string,
+    { count: number; amount: number; cashCount: number; cashAmount: number; rejected: number; lastAt: string | null }
+  >();
   for (const g of grouped) {
-    const id = (g._id as { b?: string } | null)?.b;
+    const key = g._id as { b?: string; r?: string } | null;
+    const id = key?.b;
     if (!id) continue; // ประวัติเก่าก่อนแยกบัญชีซุ้ม ไม่มีซุ้ม
-    const s = stat.get(id) ?? { count: 0, amount: 0, rejected: 0, lastAt: null };
-    if ((g._id as { ok: boolean }).ok) {
+    const r = key?.r ?? "";
+    const s = stat.get(id) ?? { count: 0, amount: 0, cashCount: 0, cashAmount: 0, rejected: 0, lastAt: null };
+    if (r === "ok") {
       s.count += g.count as number;
       s.amount += g.amount as number;
-    } else {
+    } else if (r === "cash") {
+      s.cashCount += g.count as number;
+      s.cashAmount += g.amount as number;
+    } else if (REJECT_RESULTS.includes(r)) {
       s.rejected += g.count as number;
+    } else {
+      continue; // undone / cash_undone ไม่นับ
     }
     const last = g.lastAt as string | undefined;
     if (last && (!s.lastAt || last > s.lastAt)) s.lastAt = last;
     stat.set(id, s);
   }
+
+  let cashCount = 0;
+  let cashAmount = 0;
+  stat.forEach((s) => {
+    cashCount += s.cashCount;
+    cashAmount += s.cashAmount;
+  });
 
   // เจ้าของตั๋ว: code → order → user (ไว้แสดง/ค้นหาด้วยรหัสพนักงาน บริษัท แผนก)
   const codes = Array.from(new Set(docs.map((d) => d.code).filter((c): c is string => typeof c === "string")));
@@ -105,11 +136,15 @@ export async function GET(req: Request) {
   return NextResponse.json({
     total,
     rejected,
+    cashCount,
+    cashAmount,
+    cashResetAt,
+    cashCanUndo,
     booths: BOOTHS.map((b) => ({
       id: b.id,
       name: b.name,
       kind: b.kind,
-      ...(stat.get(b.id) ?? { count: 0, amount: 0, rejected: 0, lastAt: null }),
+      ...(stat.get(b.id) ?? { count: 0, amount: 0, cashCount: 0, cashAmount: 0, rejected: 0, lastAt: null }),
     })),
     scans: docs.map((d) => {
       const order = orderByCode.get(d.code as string);

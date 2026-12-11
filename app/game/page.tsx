@@ -1455,12 +1455,15 @@ export default function GamePage() {
         setNote("โหลดข้อมูลไม่ได้ กำลังลองใหม่...");
         return;
       }
-      const scans = (await res.json()) as { booths?: { id: string; name: string; kind?: string; amount?: number }[] };
+      // amount = เงินที่ยิงบาร์โค้ด / cashAmount = เงินสดที่รับหน้างาน (คืนเงินสด/คืนตั๋วแล้วไม่นับ) รถวิ่งตามยอดรวมสองอย่าง
+      const scans = (await res.json()) as { booths?: { id: string; name: string; kind?: string; amount?: number; cashAmount?: number }[] };
       const list: Booth[] = (scans.booths ?? [])
         .filter((b) => b.kind !== "paper")
         .map((b) => {
-          const n = Number(b.amount);
-          return { id: b.id, name: b.name, amount: Number.isFinite(n) ? n : 0 };
+          const bar = Number(b.amount);
+          const cash = Number(b.cashAmount);
+          const n = (Number.isFinite(bar) ? bar : 0) + (Number.isFinite(cash) ? cash : 0);
+          return { id: b.id, name: b.name, amount: n };
         });
 
       // ซุ้มไหนยอดเพิ่ม -> ให้รถคันนั้นเคลื่อนที่ (สุ่มแอนิเมชันใหม่ทุกครั้งที่ยอดเพิ่ม)
@@ -1652,7 +1655,7 @@ export default function GamePage() {
   }
 
   // รถวิ่งไปข้างหน้าอย่างเดียว: จำตำแหน่งไกลสุดที่เคยไปถึง ไม่ถอยกลับเมื่อคันตามมาทัน / เป้าอัตโนมัติเปลี่ยนขั้น
-  // (ยกเว้นยอดจริงลดลง เช่น ข้อมูลถูกแก้/ล้าง จึงค่อยเริ่มนับใหม่จากตำแหน่งปัจจุบัน)
+  // (ยกเว้นยอดจริงลดลง เช่น คืนเงินสด/คืนตั๋ว หรือข้อมูลถูกแก้/ล้าง จึงเริ่มนับใหม่จากตำแหน่งปัจจุบัน = รถถอยตามยอด)
   const places = view.list.map((b, i) => {
     const key = `${demo.active ? "demo" : "live"}-${b.id}`; // DEMO: เดิมคือ const key = b.id;
     const startOff = i * 3; // จุดสตาร์ทของแต่ละคันขยับไปด้านหน้าเรียงกันไป (%)
