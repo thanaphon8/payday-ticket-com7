@@ -828,6 +828,7 @@ export default function AdminPage() {
   }
 
   // ส่งออก Excel หน้าสรุปยอด (สร้างในเบราว์เซอร์): ชีต "สรุป" = ตัวเลขสรุปทั้งหมด / ชีต "ยอดรายวัน" = ตารางยอดขายรายวัน
+  // + ชีต "สแกนตั๋ว" = รายซุ้ม: ยิงบาร์โค้ดกี่บาท / เงินสดกี่บาท / ยอดรวม (ไม่นับจุดรับตั๋วกระดาษ)
   // + ชีตรายการ "อนุมัติแล้ว" / "อัตโนมัติ" / "ปฏิเสธ" / "ถูกแบน" (ดึงจาก API เดียวกับแต่ละแถบ แต่ใส่ all=1 เพื่อดึงครบทุกรายการ ไม่ติดลิมิตหน้าเว็บ)
   async function exportExcel() {
     if (!summary || exporting) return;
@@ -891,12 +892,27 @@ export default function AdminPage() {
         return (await r.json()) as T;
       };
       // all=1 = ดึงทุกรายการ ไม่จำกัดจำนวน (หน้าเว็บปกติจำกัด 300 รายการ / ถูกแบน 200 คน)
-      const [apv, aut, rej, bn] = await Promise.all([
+      // + /api/admin/scans (ไม่กรองซุ้ม) = สรุปรายซุ้มของแถบ "สแกนตั๋ว"
+      const [apv, aut, rej, bn, scn] = await Promise.all([
         getJson<{ payments: Item[] }>("/api/admin/payments?status=approved&all=1"),
         getJson<{ payments: Item[] }>("/api/admin/payments?status=auto&all=1"),
         getJson<{ payments: Item[] }>("/api/admin/payments?status=rejected&all=1"),
         getJson<{ bans: BanRow[] }>("/api/admin/bans?all=1"),
+        getJson<ScanData>("/api/admin/scans"),
       ]);
+
+      // ชีต "สแกนตั๋ว": รายซุ้ม ยิงบาร์โค้ดกี่บาท / เงินสดกี่บาท / ยอดรวม (ไม่นับจุดรับตั๋วกระดาษ เพราะไม่มีมูลค่า)
+      const playBooths = scn.booths.filter((b) => b.kind !== "paper");
+      const scanBarcodeTotal = playBooths.reduce((s, b) => s + b.amount, 0);
+      const scanCashTotal = playBooths.reduce((s, b) => s + (b.cashAmount ?? 0), 0);
+      const scanRowsX: (string | number)[][] = [
+        ["ซุ้ม", "ยิงบาร์โค้ด (บาท)", "เงินสด (บาท)", "ยอดรวม (บาท)"],
+        ...playBooths.map((b) => [b.name, b.amount, b.cashAmount ?? 0, b.amount + (b.cashAmount ?? 0)]),
+        ["รวมทุกซุ้ม", scanBarcodeTotal, scanCashTotal, scanBarcodeTotal + scanCashTotal],
+      ];
+      const wsScan = XLSX.utils.aoa_to_sheet(scanRowsX);
+      wsScan["!cols"] = [{ wch: 28 }, { wch: 20 }, { wch: 16 }, { wch: 18 }];
+      XLSX.utils.book_append_sheet(wb, wsScan, "สแกนตั๋ว");
 
       const payHead = [
         "รหัสออเดอร์",
