@@ -2046,18 +2046,13 @@ export default function AdminPage() {
                       />
                       <Stat
                         title="ตั๋วเข้างาน (ซุ้ม)"
-                        value={`${num(summary.booth.count)} ใบ`}
-                        sub={`รวมเป็นเงิน ${baht(summary.booth.amount)}`}
+                        value={baht(summary.booth.amount)}
+                        sub={`จำหน่ายแล้ว ${sold ? num(sold.booth) : "–"} ชุด · ${num(summary.booth.count)} ใบ`}
                       />
                       <Stat
                         title="ตั๋ว Lucky Draw"
                         value={`${num(summary.lucky.count)} ใบ`}
                         sub={`รวมเป็นเงิน ${baht(summary.lucky.amount)}`}
-                      />
-                      <Stat
-                        title="ตั๋วเข้าซุ้มที่จำหน่ายแล้ว"
-                        value={sold ? `${num(sold.booth)} ชุด` : "–"}
-                        sub="อนุมัติแล้วเท่านั้น (เหมือนหน้าหลัก)"
                       />
                       <Stat
                         title="รอตรวจ (ยังไม่นับในยอดขาย)"

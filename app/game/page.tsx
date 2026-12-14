@@ -1502,7 +1502,7 @@ export default function GamePage() {
   const [booths, setBooths] = useState<Booth[] | null>(null);
   const [moving, setMoving] = useState<Map<string, Anim>>(new Map());
   const [targetStr, setTargetStr] = useState("");
-  const [luckTotal, setLuckTotal] = useState<number | null>(null); // ยอดขายตั๋ว luckdraw ทั้งหมด (จาก /api/admin/summary)
+  const [luckTotal, setLuckTotal] = useState<number | null>(null); // ยอดตั๋ว Lucky Draw (อนุมัติแล้ว) เท่ากับการ์ด "ตั๋ว Lucky Draw" ในหน้า admin (summary.lucky.amount จาก /api/admin/summary)
   const demo = useDemoRace(); // DEMO: ลบบรรทัดนี้
   const fetching = useRef(false);
   const prev = useRef<Map<string, number> | null>(null);
@@ -1558,8 +1558,8 @@ export default function GamePage() {
 
       if (sRes && sRes.ok) {
         try {
-          const summary = (await sRes.json()) as { total?: { amount?: number } };
-          const n = Number(summary.total?.amount);
+          const summary = (await sRes.json()) as { lucky?: { amount?: number } };
+          const n = Number(summary.lucky?.amount);
           setLuckTotal(Number.isFinite(n) ? n : 0);
         } catch {}
       }
