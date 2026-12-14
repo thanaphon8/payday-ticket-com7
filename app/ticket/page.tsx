@@ -721,7 +721,7 @@ export default function TicketScanPage() {
   const [zoomCap, setZoomCap] = useState<{ min: number; max: number; step: number } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [manual, setManual] = useState("");
-  const [view, setView] = useState({ wide: false, phoneLand: false }); // wide = เลย์เอาต์ 2 คอลัมน์ / phoneLand = มือถือหันแนวนอน (กรอบสแกนเป็นแนวตั้ง)
+  const [view, setView] = useState<{ wide: boolean; rot: 0 | 90 | -90 }>({ wide: false, rot: 0 }); // wide = เลย์เอาต์ 2 คอลัมน์ / rot = มุมที่มือถือหันแนวนอน (ใช้หมุนหน้ากลับให้เป็นแนวตั้ง)
   const [menuOpen, setMenuOpen] = useState(false); // เมนู 3 ขีด (ออกจากระบบ)
   const [boothIds, setBoothIds] = useState<string[]>([]); // id ซุ้มที่ร่วมแข่งทั้งหมด (ไว้หาว่าซุ้มนี้อยู่คันไหนในหน้า game)
 
@@ -1096,16 +1096,23 @@ export default function TicketScanPage() {
     manualRef.current?.focus({ preventScroll: true });
   }, [gate, result, cashOpen, cashDone]);
 
-  // ติดตามขนาดจอ: จอกว้าง หรือมือถือหันแนวนอน → เลย์เอาต์ 2 คอลัมน์เหมือนคอมพิวเตอร์
+  // ติดตามขนาดจอ: จอกว้าง → เลย์เอาต์ 2 คอลัมน์ / มือถือหันแนวนอน → หมุนหน้ากลับ ให้ค้างเป็นแนวตั้ง
   useEffect(() => {
+    // ล็อกแนวจอจริง (ได้เฉพาะบางเบราว์เซอร์ เช่น Android ที่ติดตั้งเป็นแอป) ที่เหลือใช้การหมุนหน้ากลับ
+    const so = window.screen.orientation as unknown as { lock?: (o: "portrait") => Promise<void> } | undefined;
+    so?.lock?.("portrait").catch(() => {});
     const upd = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
       const coarse = window.matchMedia("(pointer: coarse)").matches;
       const land = w > h;
+      const angle = window.screen.orientation?.angle ?? Number((window as unknown as { orientation?: number }).orientation ?? 0);
+      // ต้องเช็กมุมเครื่องด้วย กันกรณีคีย์บอร์ดเด้งตอนแนวตั้งแล้วจอเตี้ยกว่ากว้าง
+      const rot: 0 | 90 | -90 =
+        !coarse || !land || Math.min(w, h) >= PHONE_MAX_SIDE ? 0 : angle === 90 ? 90 : angle === 270 || angle === -90 ? -90 : 0;
       setView({
-        wide: w >= WIDE_MIN || (land && w >= LAND_MIN),
-        phoneLand: land && coarse && Math.min(w, h) < PHONE_MAX_SIDE,
+        wide: rot === 0 && (w >= WIDE_MIN || (land && w >= LAND_MIN)),
+        rot,
       });
     };
     upd();
@@ -1418,16 +1425,43 @@ export default function TicketScanPage() {
     setGate("locked");
   }
 
-  const { wide, phoneLand } = view;
+  const { wide, rot } = view;
+  // มือถือแนวนอน: หมุนทั้งหน้ากลับ ให้ตำแหน่งทุกอย่างติดตัวเครื่องเหมือนตอนถือแนวตั้ง
+  const rotStyle: CSSProperties | undefined = rot
+    ? {
+        position: "fixed",
+        top: 0,
+        left: 0,
+        width: "100dvh",
+        height: "100dvw",
+        overflow: "hidden",
+        transformOrigin: "top left",
+        transform: rot === 90 ? "rotate(-90deg) translateX(-100%)" : "rotate(90deg) translateY(-100%)",
+      }
+    : undefined;
+  // ภาพกล้องไม่ต้องหมุนตามหน้า (ไม่งั้นภาพจะตะแคง) กรอบกล้องเป็น 4:3 จึงสลับกว้าง/สูงเป็น 75% / 133.333%
+  const videoStyle: CSSProperties | undefined = rot
+    ? {
+        position: "absolute",
+        top: "50%",
+        left: "50%",
+        width: "75%",
+        height: "133.3333%",
+        maxWidth: "none",
+        transform: `translate(-50%, -50%) rotate(${rot}deg)`,
+      }
+    : undefined;
+  const scrollCls = rot ? "h-full overflow-y-auto overscroll-contain" : undefined;
 
-  const shell = `min-h-screen bg-[#141414] text-white [color-scheme:dark] ${appFont.className}`;
+  const shell = `${rot ? "" : "min-h-screen "}bg-[#141414] text-white [color-scheme:dark] ${appFont.className}`;
   // ช่องกรอกต้องใช้ตัวอักษรอย่างน้อย 16px (text-base) ไม่งั้น iOS Safari จะซูมหน้าจอตอนแตะช่อง
   const inputCls =
     "min-h-12 w-full rounded-xl border border-white/15 bg-[#2a2a2a] px-4 py-3 text-base text-white outline-none focus:border-white/60 focus:ring-2 focus:ring-white/20";
 
   if (gate !== "ok") {
     return (
-      <div className={shell}>
+      <div className={shell} style={rotStyle}>
+        <div className={scrollCls}>
         <main className="mx-auto max-w-md px-5 py-16 text-center">
           <h1 className="text-2xl font-bold">สแกนรับตั๋ว</h1>
           {gate === "loading" ? (
@@ -1474,6 +1508,7 @@ export default function TicketScanPage() {
             </>
           )}
         </main>
+        </div>
       </div>
     );
   }
@@ -1497,7 +1532,8 @@ export default function TicketScanPage() {
     : "";
 
   return (
-    <div className={shell}>
+    <div className={shell} style={rotStyle}>
+      <div className={scrollCls}>
       <main className={wide ? "mx-auto w-full max-w-6xl px-8 pb-10 pt-6" : "mx-auto w-full max-w-md px-4 pb-10 pt-5 md:max-w-2xl"}>
         <header className="flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -1565,13 +1601,11 @@ export default function TicketScanPage() {
           className="relative mt-4 aspect-[4/3] w-full overflow-hidden rounded-3xl border border-white/10 bg-black"
           style={wide ? { maxHeight: "calc(100dvh - 9rem)", minHeight: 180 } : undefined}
         >
-          <video ref={videoRef} muted playsInline className="h-full w-full object-cover" />
+          <video ref={videoRef} muted playsInline className="h-full w-full object-cover" style={videoStyle} />
           {camOn && (
             <div
               aria-hidden
-              className={`pointer-events-none absolute rounded-2xl border-2 border-white/70 ${
-                phoneLand ? "inset-y-[8%] left-1/2 w-[26%] -translate-x-1/2" : "inset-x-[8%] top-1/2 h-[34%] -translate-y-1/2"
-              }`}
+              className="pointer-events-none absolute inset-x-[8%] top-1/2 h-[34%] -translate-y-1/2 rounded-2xl border-2 border-white/70"
             />
           )}
           {!camOn && (
@@ -1668,7 +1702,7 @@ export default function TicketScanPage() {
           </button>
         </form>
 
-        {wide && !phoneLand && (
+        {wide && (
         <p className="mt-3 text-xs text-white/40">
           {isPaperBooth ? "คีย์ลัด: Enter = ยืนยัน/สแกนต่อ · Esc = ปิด" : "คีย์ลัด: C = รับเงินสด · Enter = ยืนยัน/สแกนต่อ · Esc = ปิด"} · ยิงด้วยเครื่องอ่านบาร์โค้ด USB ได้ที่ช่องกรอกรหัส
         </p>
@@ -1809,6 +1843,7 @@ export default function TicketScanPage() {
         </div>
         </div>
       </main>
+      </div>
 
       {cashOpen && (
         <div
