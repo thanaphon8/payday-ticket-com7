@@ -1382,23 +1382,9 @@ export default function TicketScanPage() {
     setGate("locked");
   }
 
-  // ล็อกแนวตั้งตลอดบนมือถือ: เครื่องหมุนเป็นแนวนอน → หมุนทั้งหน้ากลับให้ยังเป็นแนวตั้ง
-  // มุม 90 = เครื่องหมุนทวนเข็ม → หมุนเนื้อหา -90°, มุมอื่น (-90/270) = หมุนตามเข็ม → +90°
-  const softActive = vp.phone && vp.w > vp.h;
-  const softStyle: CSSProperties | undefined = softActive
-    ? {
-        position: "fixed",
-        top: 0,
-        left: 0,
-        width: vp.h,
-        height: vp.w,
-        minHeight: 0,
-        overflowY: "auto",
-        overflowX: "hidden",
-        transformOrigin: "top left",
-        transform: vp.a === 90 ? "rotate(-90deg) translateX(-100%)" : "rotate(90deg) translateY(-100%)",
-      }
-    : undefined;
+  // มือถือหมุนเป็นแนวนอน: แสดงเฉพาะกล้องเต็มจอ (ไม่หมุนหน้ากลับเป็นแนวตั้งอีกแล้ว)
+  const landscape = vp.phone && vp.w > vp.h;
+  const softStyle: CSSProperties | undefined = undefined;
 
   const shell = `min-h-screen bg-[#141414] text-white [color-scheme:dark] ${appFont.className}`;
   // ช่องกรอกต้องใช้ตัวอักษรอย่างน้อย 16px (text-base) ไม่งั้น iOS Safari จะซูมหน้าจอตอนแตะช่อง
@@ -1479,7 +1465,7 @@ export default function TicketScanPage() {
   return (
     <div className={shell} style={softStyle}>
       <main className="mx-auto w-full max-w-md px-4 pb-10 pt-5 md:max-w-2xl">
-        <header className="flex items-center justify-between gap-3">
+        <header className={`flex items-center justify-between gap-3 ${landscape ? "hidden" : ""}`}>
           <div className="min-w-0">
             <p className="text-xs font-semibold text-white/60">สแกนรับตั๋ว</p>
             <h1 className="truncate text-2xl font-bold">{booth?.name ?? "สแกนรับตั๋ว"}</h1>
@@ -1539,7 +1525,13 @@ export default function TicketScanPage() {
           </div>
         </header>
 
-        <div className="relative mt-4 aspect-[4/3] w-full overflow-hidden rounded-3xl border border-white/10 bg-black">
+        <div
+          className={
+            landscape
+              ? "fixed inset-0 z-10 overflow-hidden bg-black"
+              : "relative mt-4 aspect-[4/3] w-full overflow-hidden rounded-3xl border border-white/10 bg-black"
+          }
+        >
           <video ref={videoRef} muted playsInline className="h-full w-full object-cover" />
           {camOn && (
             <div
@@ -1573,7 +1565,7 @@ export default function TicketScanPage() {
         </div>
 
         {camOn && zoomCap && (
-          <div className="mt-3 flex items-center gap-3">
+          <div className={landscape ? "fixed inset-x-6 bottom-3 z-20 flex items-center gap-3" : "mt-3 flex items-center gap-3"}>
             <input
               type="range"
               min={zoomCap.min}
@@ -1599,7 +1591,7 @@ export default function TicketScanPage() {
           </p>
         )}
 
-        {!isPaperBooth && (
+        {!isPaperBooth && !landscape && (
           <button
             type="button"
             onClick={openCash}
@@ -1611,7 +1603,7 @@ export default function TicketScanPage() {
         )}
 
         <form
-          className="mt-4 flex gap-2"
+          className={`mt-4 flex gap-2 ${landscape ? "hidden" : ""}`}
           onSubmit={(e) => {
             e.preventDefault();
             submit(manual);
@@ -1640,7 +1632,7 @@ export default function TicketScanPage() {
           </button>
         </form>
 
-        <section aria-label="ประวัติ" className="mt-6">
+        <section aria-label="ประวัติ" className={`mt-6 ${landscape ? "hidden" : ""}`}>
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-bold text-white/70">ประวัติของซุ้ม (ทุกเครื่อง)</h2>
             <button
