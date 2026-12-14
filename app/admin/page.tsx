@@ -457,10 +457,13 @@ export default function AdminPage() {
   const soundRef = useRef(true);
   const tabRef = useRef<Tab>("reviewing");
   const boothRef = useRef("");
+  const queryRef = useRef("");
+  const loadSeq = useRef(0);
   const animRef = useRef<Anim | null>(null);
   soundRef.current = sound;
   tabRef.current = tab;
   boothRef.current = boothFilter;
+  queryRef.current = query;
 
   function updateAnim(next: Anim | null) {
     animRef.current = next;
@@ -469,27 +472,35 @@ export default function AdminPage() {
 
   const load = useCallback(async () => {
     try {
+      const seq = ++loadSeq.current;
+      const qNow = queryRef.current.trim();
       const current = tabRef.current;
       const special = current === "summary" || current === "scans" || current === "bans" || current === "spin";
       const listStatus: ListTab =
         current === "summary" || current === "scans" || current === "bans" || current === "spin"
           ? "reviewing"
           : current;
-      const scansUrl = `/api/admin/scans${boothRef.current ? `?booth=${encodeURIComponent(boothRef.current)}` : ""}`;
+      // ตอนค้นหา: ให้เซิร์ฟเวอร์ค้นจากข้อมูลทั้งหมด (ไม่ติดลิมิตจำนวนรายการล่าสุด)
+      const scanParams = new URLSearchParams();
+      if (boothRef.current) scanParams.set("booth", boothRef.current);
+      if (qNow) scanParams.set("q", qNow);
+      const scanQs = scanParams.toString();
+      const scansUrl = `/api/admin/scans${scanQs ? `?${scanQs}` : ""}`;
       const extraUrl =
         current === "summary"
           ? "/api/admin/summary"
           : current === "scans"
             ? scansUrl
             : current === "bans"
-              ? "/api/admin/bans"
+              ? `/api/admin/bans${qNow ? "?all=1" : ""}`
               : current === "spin"
                 ? "/api/admin/spin-winners"
                 : null;
       const [res, extraRes] = await Promise.all([
-        fetch(`/api/admin/payments?status=${listStatus}`, { cache: "no-store" }),
+        fetch(`/api/admin/payments?status=${listStatus}${qNow && !special ? "&all=1" : ""}`, { cache: "no-store" }),
         extraUrl ? fetch(extraUrl, { cache: "no-store" }) : Promise.resolve(null),
       ]);
+      if (seq !== loadSeq.current) return; // มีการโหลดรอบใหม่ (เช่น พิมพ์ค้นหาต่อ) ทิ้งผลรอบเก่า
       // ยังไม่กรอกรหัส admin (หรือหมดอายุ 12 ชั่วโมง) → หน้ากรอกรหัส
       if (res.status === 401 || res.status === 403 || extraRes?.status === 401 || extraRes?.status === 403) {
         return setGate("locked");
@@ -576,6 +587,12 @@ export default function AdminPage() {
     const t = setInterval(load, POLL_MS);
     return () => clearInterval(t);
   }, [load, tab, boothFilter]);
+
+  // พิมพ์ค้นหา: หยุดพิมพ์สั้น ๆ แล้วโหลดใหม่จากเซิร์ฟเวอร์ (ดึงครบทุกรายการ ไม่ติดลิมิต)
+  useEffect(() => {
+    const t = setTimeout(load, 300);
+    return () => clearTimeout(t);
+  }, [query, load]);
 
   useEffect(() => {
     document.title = counts.reviewing > 0 ? `(${counts.reviewing}) รอตรวจสลิป · Admin` : "Admin · Payday Park";
@@ -2038,18 +2055,8 @@ export default function AdminPage() {
                         sub={`รวมเป็นเงิน ${baht(summary.lucky.amount)}`}
                       />
                       <Stat
-                        title="แพ็ค Lucky Draw Pre-order"
-                        value={`${num(summary.pack.count)} แพ็ค`}
-                        sub={`${num(summary.pack.buyers)} คน · Lucky Draw ${num(summary.pack.tickets)} ใบ · ${baht(summary.pack.amount)}`}
-                      />
-                      <Stat
                         title="ตั๋วเข้าซุ้มที่จำหน่ายแล้ว"
                         value={sold ? `${num(sold.booth)} ชุด` : "–"}
-                        sub="อนุมัติแล้วเท่านั้น (เหมือนหน้าหลัก)"
-                      />
-                      <Stat
-                        title="Lucky Draw ที่ขายแล้ว"
-                        value={sold ? `${num(sold.lucky)} ใบ` : "–"}
                         sub="อนุมัติแล้วเท่านั้น (เหมือนหน้าหลัก)"
                       />
                       <Stat
@@ -2316,7 +2323,7 @@ export default function AdminPage() {
                           ))}
                         </div>
                       </div>
-                      {scanData.scans.length === 0 ? (
+                      {scanData.scans.length === 0 && !searching ? (
                         <p className="border-t border-[#e3ecd6] p-6 text-center text-sm text-[#4d6652]">ยังไม่มีการยิงตั๋ว</p>
                       ) : scanRows.length === 0 ? (
                         <p className="border-t border-[#e3ecd6] p-6 text-center text-sm text-[#4d6652]">
@@ -2381,7 +2388,9 @@ export default function AdminPage() {
                       )}
                     </div>
 
-                    <p className="mt-3 text-[11px] text-[#6b7f6f] sm:text-xs">แสดง 200 รายการล่าสุด · รีเฟรชอัตโนมัติทุก 10 วินาที</p>
+                    <p className="mt-3 text-[11px] text-[#6b7f6f] sm:text-xs">
+                      {searching ? "ผลค้นหาจากประวัติทั้งหมด" : "แสดง 200 รายการล่าสุด"} · รีเฟรชอัตโนมัติทุก 10 วินาที
+                    </p>
                   </section>
                 )
               ) : tab === "bans" ? (

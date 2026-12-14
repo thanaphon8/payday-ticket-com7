@@ -25,17 +25,31 @@ function orgOfUser(u: Document | undefined) {
 // ยิงไม่ผ่าน = ซ้ำ / ผิดประเภท / ไม่พบ (ไม่นับรายการที่คืนตั๋ว/คืนเงินสดแล้ว)
 const REJECT_RESULTS = ["duplicate", "wrong_type", "invalid"];
 
+// ตอนค้นหา (?q=): ค้นจากประวัติทั้งหมดไม่เกิน SEARCH_POOL รายการล่าสุด แล้วคืนผลที่ตรงไม่เกิน SEARCH_MAX รายการ
+const SEARCH_POOL = 20000;
+const SEARCH_MAX = 1000;
+
+// ค้นหา: ตัดช่องว่าง/ตัวพิมพ์ใหญ่เล็ก / พิมพ์เบอร์โทรมีขีดหรือเว้นวรรคก็เจอ (กติกาเดียวกับหน้า admin)
+const fold = (s: string) => s.toLowerCase().replace(/\s+/g, "");
+const digitsOf = (s: string) => s.replace(/\D/g, "");
+function matches(query: string, fields: (string | null | undefined)[]) {
+  const f = fold(query);
+  if (!f) return true;
+  const d = /^[\d\s-]+$/.test(query) ? digitsOf(query) : "";
+  return fields.some((x) => !!x && (fold(x).includes(f) || (d !== "" && digitsOf(x).includes(d))));
+}
+
 // จุดเริ่มนับยอดเงินสดหน้างาน (ตั้งจาก /api/admin/cash-reset) เงินสดที่รับก่อนเวลานี้ไม่นับในยอด แต่ยังอยู่ในประวัติ
 type CashDoc = { _id: string; at: string | null; prev: (string | null)[] };
 
-// ประวัติการยิงตั๋วเข้างานสำหรับหน้า admin: ?limit=200 (สูงสุด 500) &booth=<id ซุ้ม> (กรองเฉพาะซุ้ม)
+// ประวัติการยิงตั๋วเข้างานสำหรับหน้า admin: ?limit=200 (สูงสุด 500) &booth=<id ซุ้ม> (กรองเฉพาะซุ้ม) &q=<คำค้นหา> (ค้นจากประวัติทั้งหมด)
 // คืน { total, rejected, cashCount, cashAmount, cashResetAt, cashCanUndo, booths, scans }
 //  - total      = จำนวนตั๋วที่ยิงสำเร็จ (result = "ok") ทุกซุ้มรวมกัน
 //  - rejected   = จำนวนครั้งที่ยิงแล้วไม่ผ่าน (ซ้ำ / ผิดประเภท / ไม่พบ)
 //  - cashCount / cashAmount = จำนวนครั้ง / เงินรวมที่ซุ้มรับเป็นเงินสด (result = "cash" ไม่นับที่คืนแล้ว และไม่นับก่อนจุดรีเซ็ต)
 //  - cashResetAt = เวลาที่เริ่มนับเงินสดใหม่ (null = นับตั้งแต่เริ่มต้น) / cashCanUndo = ย้อนกลับการรีเซ็ตได้ไหม
 //  - booths     = สรุปรายซุ้ม [{ id, name, kind, count, amount, cashCount, cashAmount, rejected, lastAt }]
-//                 (amount = เงินที่ยิงบาร์โค้ด, cashAmount = เงินสด)
+//                 (amount = เงินที่ยิงบาร์โค้ด, cashAmount = เงินสด) ไม่ขึ้นกับ q
 //  - scans      = ประวัติล่าสุด (ซุ้มไหน ยิง/รับเงินสดให้ใคร เวลาไหน มูลค่าเท่าไหร่ + รหัสพนักงาน/บริษัท/แผนกของเจ้าของตั๋ว)
 export async function GET(req: Request) {
   const guard = await requireAdmin();
@@ -48,6 +62,7 @@ export async function GET(req: Request) {
   const limit = Number.isFinite(raw) && raw >= 1 ? Math.min(500, Math.floor(raw)) : 200;
   const boothParam = params.get("booth") ?? "";
   const filter = boothParam && boothById(boothParam) ? { boothId: boothParam } : {};
+  const q = (params.get("q") ?? "").trim().slice(0, 100);
 
   const db = await getDb();
   const scans = db.collection("scans");
@@ -71,7 +86,11 @@ export async function GET(req: Request) {
   const [total, rejected, docs, grouped] = await Promise.all([
     scans.countDocuments({ result: "ok" }),
     scans.countDocuments({ result: { $in: REJECT_RESULTS } }),
-    scans.find(filter).sort({ at: -1 }).limit(limit).toArray(),
+    scans
+      .find(filter)
+      .sort({ at: -1 })
+      .limit(q ? SEARCH_POOL : limit)
+      .toArray(),
     scans.aggregate(pipeline).toArray(),
   ]);
 
@@ -133,6 +152,34 @@ export async function GET(req: Request) {
     : [];
   const userById = new Map(userDocs.map((u) => [u._id.toString(), u]));
 
+  const rows = docs.map((d) => {
+    const order = orderByCode.get(d.code as string);
+    const uid = order?.userId instanceof ObjectId ? order.userId.toString() : "";
+    const org = orgOfUser(uid ? userById.get(uid) : undefined);
+    return {
+      id: d._id.toString(),
+      code: d.code as string,
+      result: d.result as string,
+      at: d.at as string,
+      name: (d.name as string | undefined) ?? null,
+      phone: (d.phone as string | undefined) ?? null,
+      empCode: org.empCode ?? (typeof order?.empCode === "string" && order.empCode ? order.empCode : null),
+      company: org.company,
+      department: org.department,
+      ticket: (d.ticket as string | undefined) ?? null,
+      firstUsedAt: (d.firstUsedAt as string | undefined) ?? null,
+      boothId: (d.boothId as string | undefined) ?? null,
+      boothName: (d.boothName as string | undefined) ?? null,
+      amount: typeof d.amount === "number" ? d.amount : null,
+    };
+  });
+
+  const found = q
+    ? rows
+        .filter((s) => matches(q, [s.name, s.phone, s.empCode, s.company, s.department, s.code, s.boothName]))
+        .slice(0, SEARCH_MAX)
+    : rows;
+
   return NextResponse.json({
     total,
     rejected,
@@ -146,26 +193,6 @@ export async function GET(req: Request) {
       kind: b.kind,
       ...(stat.get(b.id) ?? { count: 0, amount: 0, cashCount: 0, cashAmount: 0, rejected: 0, lastAt: null }),
     })),
-    scans: docs.map((d) => {
-      const order = orderByCode.get(d.code as string);
-      const uid = order?.userId instanceof ObjectId ? order.userId.toString() : "";
-      const org = orgOfUser(uid ? userById.get(uid) : undefined);
-      return {
-        id: d._id.toString(),
-        code: d.code as string,
-        result: d.result as string,
-        at: d.at as string,
-        name: (d.name as string | undefined) ?? null,
-        phone: (d.phone as string | undefined) ?? null,
-        empCode: org.empCode ?? (typeof order?.empCode === "string" && order.empCode ? order.empCode : null),
-        company: org.company,
-        department: org.department,
-        ticket: (d.ticket as string | undefined) ?? null,
-        firstUsedAt: (d.firstUsedAt as string | undefined) ?? null,
-        boothId: (d.boothId as string | undefined) ?? null,
-        boothName: (d.boothName as string | undefined) ?? null,
-        amount: typeof d.amount === "number" ? d.amount : null,
-      };
-    }),
+    scans: found,
   });
 }
