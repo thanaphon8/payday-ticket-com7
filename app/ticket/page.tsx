@@ -75,6 +75,13 @@ function pageList(cur: number, total: number): (number | "…")[] {
   return out;
 }
 
+// มุมหมุนของเครื่อง (iOS ใช้ window.orientation, เบราว์เซอร์อื่นใช้ screen.orientation.angle)
+function deviceAngle(): number {
+  const wo = (window as unknown as { orientation?: number }).orientation;
+  if (typeof wo === "number") return wo;
+  return screen.orientation?.angle ?? 0;
+}
+
 // ใช้ AudioContext ตัวเดียวทั้งหน้า (สร้างใหม่ทุกครั้งแล้วไม่ปิด ทำให้เบราว์เซอร์มือถือค้าง/เสียงหลุด)
 let sharedCtx: AudioContext | null = null;
 
@@ -723,6 +730,8 @@ export default function TicketScanPage() {
   const [zoom, setZoom] = useState(1);
   const [manual, setManual] = useState("");
   const [rotLocked, setRotLocked] = useState(false); // ล็อกไม่ให้หน้าจอหมุน
+  const [rotSoft, setRotSoft] = useState(false); // ล็อกแบบซอฟต์ (หมุนเนื้อหากลับเอง) ใช้เมื่อเบราว์เซอร์ล็อกจริงไม่ได้ เช่น iPhone/iPad
+  const [vp, setVp] = useState({ w: 0, h: 0, a: 0 }); // ขนาดจอ + มุมเครื่อง (ใช้กับล็อกแบบซอฟต์)
   const [menuOpen, setMenuOpen] = useState(false); // เมนู 3 ขีด (ล็อกหมุนจอ / ออกจากระบบ)
   const [boothIds, setBoothIds] = useState<string[]>([]); // id ซุ้มที่ร่วมแข่งทั้งหมด (ไว้หาว่าซุ้มนี้อยู่คันไหนในหน้า game)
 
@@ -1039,37 +1048,54 @@ export default function TicketScanPage() {
     }
   }
 
-  // ล็อก/ปลดล็อกการหมุนหน้าจอ (ต้องเข้าโหมดเต็มจอก่อน เบราว์เซอร์ส่วนใหญ่ถึงจะยอมให้ล็อก; iPhone ไม่รองรับ)
+  // ล็อก/ปลดล็อกการหมุนหน้าจอ
+  // 1) ลองล็อกจริงก่อน (Android Chrome: ต้องเข้าเต็มจอก่อน)
+  // 2) ถ้าเบราว์เซอร์ไม่รองรับ (iPhone/iPad ไม่มี screen.orientation.lock) ใช้ล็อกแบบซอฟต์: เมื่อเครื่องหมุนเป็นแนวนอน จะหมุนเนื้อหากลับให้ยังเป็นแนวตั้งเหมือนเดิม
   async function toggleRotLock() {
     const so = (typeof screen !== "undefined" ? screen.orientation : undefined) as unknown as OrientationLike | undefined;
     if (rotLocked) {
-      try {
-        so?.unlock?.();
-      } catch {
-        /* ข้ามได้ */
+      if (!rotSoft) {
+        try {
+          so?.unlock?.();
+        } catch {
+          /* ข้ามได้ */
+        }
+        if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
       }
-      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      setRotSoft(false);
       setRotLocked(false);
+      setMenuOpen(false);
       return;
     }
-    if (!so?.lock) {
-      setNote("เครื่องนี้ไม่รองรับการล็อกหมุนจอ");
+    setNote("");
+    if (so?.lock && typeof document.documentElement.requestFullscreen === "function") {
+      try {
+        if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+        await so.lock(so.type); // ล็อกตามแนวที่ถืออยู่ตอนนี้ (แนวตั้ง/แนวนอน)
+        setRotSoft(false);
+        setRotLocked(true);
+        setMenuOpen(false);
+        return;
+      } catch {
+        if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+        // ล็อกจริงไม่ได้ ไปต่อที่ล็อกแบบซอฟต์
+      }
+    }
+    // ล็อกแบบซอฟต์ รองรับเฉพาะตอนถือแนวตั้งอยู่
+    if (window.innerWidth > window.innerHeight) {
+      setNote("ถือเครื่องแนวตั้งก่อน แล้วกดล็อกหมุนจออีกครั้ง");
+      setMenuOpen(false);
       return;
     }
-    try {
-      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
-      await so.lock(so.type); // ล็อกตามแนวที่ถืออยู่ตอนนี้ (แนวตั้ง/แนวนอน)
-      setNote("");
-      setRotLocked(true);
-    } catch {
-      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
-      setNote("เครื่องนี้ไม่รองรับการล็อกหมุนจอ");
-    }
+    setVp({ w: window.innerWidth, h: window.innerHeight, a: deviceAngle() });
+    setRotSoft(true);
+    setRotLocked(true);
+    setMenuOpen(false);
   }
 
-  // ออกจากโหมดเต็มจอเอง (เช่น กดย้อนกลับ) = การล็อกหลุดแล้ว ให้ปุ่มกลับเป็นสถานะปลดล็อก
+  // ออกจากโหมดเต็มจอเอง (เช่น กดย้อนกลับ) = การล็อกหลุดแล้ว ให้ปุ่มกลับเป็นสถานะปลดล็อก (เฉพาะล็อกจริง)
   useEffect(() => {
-    if (!rotLocked) return;
+    if (!rotLocked || rotSoft) return;
     const onFs = () => {
       if (!document.fullscreenElement) {
         try {
@@ -1082,7 +1108,24 @@ export default function TicketScanPage() {
     };
     document.addEventListener("fullscreenchange", onFs);
     return () => document.removeEventListener("fullscreenchange", onFs);
-  }, [rotLocked]);
+  }, [rotLocked, rotSoft]);
+
+  // ล็อกแบบซอฟต์: ติดตามขนาดจอ + มุมเครื่อง เพื่อหมุนเนื้อหากลับ
+  useEffect(() => {
+    if (!rotLocked || !rotSoft) return;
+    const upd = () => setVp({ w: window.innerWidth, h: window.innerHeight, a: deviceAngle() });
+    upd();
+    window.addEventListener("resize", upd);
+    window.addEventListener("orientationchange", upd);
+    // iOS อัปเดตขนาดช้ากว่าอีเวนต์ orientationchange เล็กน้อย
+    const onOri = () => setTimeout(upd, 250);
+    window.addEventListener("orientationchange", onOri);
+    return () => {
+      window.removeEventListener("resize", upd);
+      window.removeEventListener("orientationchange", upd);
+      window.removeEventListener("orientationchange", onOri);
+    };
+  }, [rotLocked, rotSoft]);
 
   // ค่าที่กล้องอ่านได้: กรองรูปแบบรหัส + ต้องอ่านได้ค่าเดิมติดกัน CONFIRM_READS ครั้งก่อนส่ง
   const onCamRead = useCallback((raw: string) => {
@@ -1373,12 +1416,15 @@ export default function TicketScanPage() {
     setCamOn(true);
     setMenuOpen(false);
     if (rotLocked) {
-      try {
-        (screen.orientation as unknown as OrientationLike | undefined)?.unlock?.();
-      } catch {
-        /* ข้ามได้ */
+      if (!rotSoft) {
+        try {
+          (screen.orientation as unknown as OrientationLike | undefined)?.unlock?.();
+        } catch {
+          /* ข้ามได้ */
+        }
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       }
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      setRotSoft(false);
       setRotLocked(false);
     }
     setBooth(null);
@@ -1452,8 +1498,26 @@ export default function TicketScanPage() {
     ? (result.msg ?? (result.result === "ok" && isPaperBooth ? "ให้ตั๋วกระดาษได้" : META[result.result].sub))
     : "";
 
+  // ล็อกแบบซอฟต์: เครื่องหมุนเป็นแนวนอน → หมุนทั้งหน้ากลับให้ยังเป็นแนวตั้ง
+  // มุม 90 = เครื่องหมุนทวนเข็ม → หมุนเนื้อหา -90°, มุมอื่น (-90/270) = หมุนตามเข็ม → +90°
+  const softActive = rotLocked && rotSoft && vp.w > vp.h;
+  const softStyle: CSSProperties | undefined = softActive
+    ? {
+        position: "fixed",
+        top: 0,
+        left: 0,
+        width: vp.h,
+        height: vp.w,
+        minHeight: 0,
+        overflowY: "auto",
+        overflowX: "hidden",
+        transformOrigin: "top left",
+        transform: vp.a === 90 ? "rotate(-90deg) translateX(-100%)" : "rotate(90deg) translateY(-100%)",
+      }
+    : undefined;
+
   return (
-    <div className={shell}>
+    <div className={shell} style={softStyle}>
       <main className="mx-auto w-full max-w-md px-4 pb-10 pt-5 md:max-w-2xl">
         <header className="flex items-center justify-between gap-3">
           <div className="min-w-0">
