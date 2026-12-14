@@ -1052,24 +1052,21 @@ export default function TicketScanPage() {
     }
   }
 
-  // ล็อกแนวตั้งตลอดบนมือถือ (ไม่ต้องกดปุ่ม)
-  // 1) พยายามล็อกจริงเงียบ ๆ (ได้ผลในบางเบราว์เซอร์/แอปที่ติดตั้งไว้ ส่วน iPhone/iPad ไม่รองรับ)
-  // 2) ล็อกแบบซอฟต์เสมอ: ถ้าเครื่องหมุนเป็นแนวนอน จะหมุนเนื้อหากลับให้ยังเป็นแนวตั้ง (ดู softStyle ด้านล่าง)
+  // ปลดล็อกแนวจอ (เผื่อเบราว์เซอร์/แอปเคยล็อกแนวตั้งไว้) เพื่อให้หมุนเป็นแนวนอนได้
   useEffect(() => {
     try {
-      const so = screen.orientation as unknown as OrientationLike | undefined;
-      so?.lock?.("portrait")?.catch(() => {});
+      (screen.orientation as unknown as OrientationLike | undefined)?.unlock?.();
     } catch {
       /* ไม่รองรับ ข้ามได้ */
     }
   }, []);
 
-  // ติดตามขนาดจอ + มุมเครื่อง (ใช้หมุนเนื้อหากลับเป็นแนวตั้งบนมือถือ)
+  // ติดตามขนาดจอ + มุมเครื่อง (ใช้ตรวจว่ามือถืออยู่แนวนอนหรือไม่)
   useEffect(() => {
     const upd = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
-      const coarse = window.matchMedia("(pointer: coarse)").matches;
+      const coarse = window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
       setVp({ w, h, a: deviceAngle(), phone: coarse && Math.min(w, h) < PHONE_MAX_SIDE });
     };
     upd();
