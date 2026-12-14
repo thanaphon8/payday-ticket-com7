@@ -1154,7 +1154,6 @@ export default function TicketScanPage() {
     if (gate !== "ok" || !camOn) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let controls: { stop: () => void } | null = null;
     let stream: MediaStream | null = null;
     setCamErr("");
     setZoomCap(null);
@@ -1211,23 +1210,11 @@ export default function TicketScanPage() {
         }
         if (cancelled) return;
 
+        // อ่านจากแคนวาสเอง สลับอ่านภาพปกติกับภาพหมุน 90° เพราะบาร์โค้ดอาจอยู่แนวตั้งในเฟรม (เช่น ตอนหันมือถือแนวนอน)
+        let decode: (src: HTMLCanvasElement) => Promise<string | null>;
         if (detector) {
           const d = detector;
-          video.srcObject = stream;
-          await video.play().catch(() => {});
-          const loop = async () => {
-            if (cancelled) return;
-            if (!document.hidden && video.readyState >= 2) {
-              try {
-                const found = await d.detect(video);
-                if (!cancelled && found[0]) onCamRead(found[0].rawValue);
-              } catch {
-                /* เฟรมนี้อ่านไม่ได้ ข้ามไปเฟรมถัดไป */
-              }
-            }
-            if (!cancelled) timer = setTimeout(loop, SCAN_INTERVAL_MS);
-          };
-          loop();
+          decode = async (src) => (await d.detect(src))[0]?.rawValue ?? null;
         } else {
           const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] = await Promise.all([
             import("@zxing/browser"),
@@ -1236,14 +1223,44 @@ export default function TicketScanPage() {
           const hints = new Map<import("@zxing/library").DecodeHintType, unknown>();
           hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.CODE_128]);
           hints.set(DecodeHintType.TRY_HARDER, true);
-          const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 80 });
-          if (cancelled) return;
-          const c = await reader.decodeFromStream(stream, video, (res) => {
-            if (res) onCamRead(res.getText());
-          });
-          if (cancelled) c.stop();
-          else controls = c;
+          const reader = new BrowserMultiFormatReader(hints);
+          decode = async (src) => reader.decodeFromCanvas(src).getText(); // อ่านไม่เจอจะ throw
         }
+        if (cancelled) return;
+
+        video.srcObject = stream;
+        await video.play().catch(() => {});
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) throw new Error("no canvas");
+        let turned = false;
+        const loop = async () => {
+          if (cancelled) return;
+          if (!document.hidden && video.readyState >= 2 && video.videoWidth > 0) {
+            let hit = false;
+            try {
+              const w = video.videoWidth;
+              const h = video.videoHeight;
+              canvas.width = turned ? h : w;
+              canvas.height = turned ? w : h;
+              if (turned) {
+                ctx.translate(h, 0);
+                ctx.rotate(Math.PI / 2);
+              }
+              ctx.drawImage(video, 0, 0, w, h);
+              const text = await decode(canvas);
+              if (!cancelled && text) {
+                hit = true;
+                onCamRead(text);
+              }
+            } catch {
+              /* เฟรมนี้อ่านไม่ได้ ข้ามไปเฟรมถัดไป */
+            }
+            if (!hit) turned = !turned; // อ่านติดแนวไหน เฟรมต่อไปอ่านแนวเดิม จะยืนยันได้เร็ว
+          }
+          if (!cancelled) timer = setTimeout(loop, SCAN_INTERVAL_MS);
+        };
+        loop();
       } catch (e) {
         stream?.getTracks().forEach((t) => t.stop());
         if (cancelled) return;
@@ -1259,7 +1276,6 @@ export default function TicketScanPage() {
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
-      controls?.stop();
       stream?.getTracks().forEach((t) => t.stop());
       trackRef.current = null;
       const v = videoRef.current;
