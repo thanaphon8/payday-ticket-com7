@@ -29,6 +29,7 @@ type BarcodeDetectorCtor = {
   getSupportedFormats?: () => Promise<string[]>;
 };
 type TrackCaps = { zoom?: { min: number; max: number; step?: number }; focusMode?: string[] };
+type OrientationLike = { type: string; lock?: (o: string) => Promise<void>; unlock?: () => void };
 
 const COOLDOWN_MS = 4000; // รหัสเดิมยิงซ้ำภายในกี่ ms ให้ข้าม (กันกล้องอ่านซ้ำรัว ๆ)
 const CONFIRM_READS = 2; // กล้องต้องอ่านรหัสเดิมกี่ครั้งติดกันก่อนส่งเซิร์ฟเวอร์ (กันอ่านผิด)
@@ -60,6 +61,19 @@ const fmt = (iso?: string) =>
   iso
     ? new Date(iso).toLocaleString("th-TH", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })
     : "-";
+
+// รายการเลขหน้าที่จะแสดง (ย่อด้วย … เมื่อมีหลายหน้า)
+function pageList(cur: number, total: number): (number | "…")[] {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const set = new Set<number>([1, total, cur - 1, cur, cur + 1]);
+  const nums = [...set].filter((n) => n >= 1 && n <= total).sort((a, b) => a - b);
+  const out: (number | "…")[] = [];
+  nums.forEach((n, i) => {
+    if (i > 0 && n - nums[i - 1] > 1) out.push("…");
+    out.push(n);
+  });
+  return out;
+}
 
 // ใช้ AudioContext ตัวเดียวทั้งหน้า (สร้างใหม่ทุกครั้งแล้วไม่ปิด ทำให้เบราว์เซอร์มือถือค้าง/เสียงหลุด)
 let sharedCtx: AudioContext | null = null;
@@ -108,11 +122,14 @@ export default function TicketScanPage() {
   const [zoomCap, setZoomCap] = useState<{ min: number; max: number; step: number } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [manual, setManual] = useState("");
+  const [rotLocked, setRotLocked] = useState(false); // ล็อกไม่ให้หน้าจอหมุน
+  const [menuOpen, setMenuOpen] = useState(false); // เมนู 3 ขีด (ล็อกหมุนจอ / ออกจากระบบ)
 
   // ประวัติ + ยอดรวม (เก็บที่เซิร์ฟเวอร์ตามซุ้ม ทุกเครื่องเห็นเหมือนกัน)
   const [history, setHistory] = useState<HistoryRow[]>([]);
   const [histFilter, setHistFilter] = useState<HistFilter>("all");
-  const [histHasMore, setHistHasMore] = useState(false);
+  const [histPage, setHistPage] = useState(1); // หน้าปัจจุบัน (เริ่มที่ 1)
+  const [histPages, setHistPages] = useState(1); // จำนวนหน้าที่รู้ว่ามีอยู่
   const [histLoading, setHistLoading] = useState(false);
   const [histErr, setHistErr] = useState("");
   const [okCount, setOkCount] = useState(0);
@@ -138,10 +155,11 @@ export default function TicketScanPage() {
   const scanRef = useRef<(raw: string) => void>(() => {});
   const histReq = useRef(0);
   const filterRef = useRef<HistFilter>("all");
-  const historyRef = useRef<HistoryRow[]>([]);
+  const pageRef = useRef(1);
+  const cursorsRef = useRef<(string | undefined)[]>([undefined]); // cursors[i] = ค่า before ของหน้า i+1
+  const loadHistRef = useRef<() => void>(() => {});
   cashOpenRef.current = cashOpen;
   filterRef.current = histFilter;
-  historyRef.current = history;
 
   // เช็กว่าล็อกอินซุ้มอยู่แล้วหรือยัง (cookie 12 ชั่วโมง)
   useEffect(() => {
@@ -159,17 +177,24 @@ export default function TicketScanPage() {
     setResult(r);
   }, []);
 
-  // โหลดประวัติของซุ้มจากเซิร์ฟเวอร์ (more = โหลดหน้าถัดไปต่อท้าย)
-  const loadHistory = useCallback(async (more = false) => {
+  // รีเซ็ตการแบ่งหน้ากลับไปหน้า 1
+  const resetPaging = useCallback(() => {
+    pageRef.current = 1;
+    cursorsRef.current = [undefined];
+    setHistPage(1);
+    setHistPages(1);
+  }, []);
+
+  // โหลดประวัติของซุ้มจากเซิร์ฟเวอร์ (หน้าที่เลือกอยู่ หน้าละ HIST_PAGE รายการ)
+  const loadHistory = useCallback(async () => {
     const id = ++histReq.current;
+    const p = pageRef.current;
     setHistLoading(true);
     setHistErr("");
     try {
       const qs = new URLSearchParams({ filter: filterRef.current, limit: String(HIST_PAGE) });
-      if (more) {
-        const last = historyRef.current[historyRef.current.length - 1];
-        if (last) qs.set("before", last.at);
-      }
+      const before = cursorsRef.current[p - 1];
+      if (before) qs.set("before", before);
       const res = await fetch(`/api/ticket/history?${qs.toString()}`, { cache: "no-store" });
       if (res.status === 401) {
         setGate("locked");
@@ -187,20 +212,47 @@ export default function TicketScanPage() {
         return;
       }
       const rows = data.rows;
-      setHistory((h) => (more ? [...h, ...rows] : rows));
-      setHistHasMore(Boolean(data.hasMore));
       if (data.totals) {
         setOkCount(data.totals.okCount);
         setOkAmount(data.totals.okAmount);
         setCashCount(data.totals.cashCount);
         setCashAmount(data.totals.cashAmount);
       }
+      if (rows.length === 0 && p > 1) {
+        // หน้านี้ไม่มีรายการแล้ว (เช่น ข้อมูลเปลี่ยน) ถอยกลับหน้าก่อนหน้า
+        cursorsRef.current = cursorsRef.current.slice(0, p - 1);
+        pageRef.current = p - 1;
+        setHistPage(p - 1);
+        setHistPages(cursorsRef.current.length);
+        setTimeout(() => loadHistRef.current(), 0);
+        return;
+      }
+      const next = cursorsRef.current.slice(0, p);
+      if (data.hasMore && rows.length > 0) next[p] = rows[rows.length - 1].at;
+      cursorsRef.current = next;
+      setHistPages(next.length);
+      setHistory(rows);
     } catch {
       if (id === histReq.current) setHistErr("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ โหลดประวัติไม่สำเร็จ");
     } finally {
       if (id === histReq.current) setHistLoading(false);
     }
   }, []);
+  loadHistRef.current = loadHistory;
+
+  function goPage(p: number) {
+    if (p < 1 || p > cursorsRef.current.length || p === pageRef.current || histLoading) return;
+    pageRef.current = p;
+    setHistPage(p);
+    loadHistory();
+  }
+
+  function changeFilter(f: HistFilter) {
+    if (f === histFilter) return;
+    resetPaging();
+    setHistory([]);
+    setHistFilter(f); // effect ด้านล่างจะโหลดประวัติให้
+  }
 
   // ให้กล้องกลับมาทำงานต่อทันที (ภาพค้าง/วิดีโอถูกหยุด/สตรีมหลุด → เปิดกล้องใหม่)
   const resumeCam = useCallback(() => {
@@ -384,6 +436,51 @@ export default function TicketScanPage() {
       setCashBusy(false);
     }
   }
+
+  // ล็อก/ปลดล็อกการหมุนหน้าจอ (ต้องเข้าโหมดเต็มจอก่อน เบราว์เซอร์ส่วนใหญ่ถึงจะยอมให้ล็อก; iPhone ไม่รองรับ)
+  async function toggleRotLock() {
+    const so = (typeof screen !== "undefined" ? screen.orientation : undefined) as unknown as OrientationLike | undefined;
+    if (rotLocked) {
+      try {
+        so?.unlock?.();
+      } catch {
+        /* ข้ามได้ */
+      }
+      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      setRotLocked(false);
+      return;
+    }
+    if (!so?.lock) {
+      setNote("เครื่องนี้ไม่รองรับการล็อกหมุนจอ");
+      return;
+    }
+    try {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      await so.lock(so.type); // ล็อกตามแนวที่ถืออยู่ตอนนี้ (แนวตั้ง/แนวนอน)
+      setNote("");
+      setRotLocked(true);
+    } catch {
+      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      setNote("เครื่องนี้ไม่รองรับการล็อกหมุนจอ");
+    }
+  }
+
+  // ออกจากโหมดเต็มจอเอง (เช่น กดย้อนกลับ) = การล็อกหลุดแล้ว ให้ปุ่มกลับเป็นสถานะปลดล็อก
+  useEffect(() => {
+    if (!rotLocked) return;
+    const onFs = () => {
+      if (!document.fullscreenElement) {
+        try {
+          (screen.orientation as unknown as OrientationLike | undefined)?.unlock?.();
+        } catch {
+          /* ข้ามได้ */
+        }
+        setRotLocked(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFs);
+    return () => document.removeEventListener("fullscreenchange", onFs);
+  }, [rotLocked]);
 
   // ค่าที่กล้องอ่านได้: กรองรูปแบบรหัส + ต้องอ่านได้ค่าเดิมติดกัน CONFIRM_READS ครั้งก่อนส่ง
   const onCamRead = useCallback((raw: string) => {
@@ -641,7 +738,7 @@ export default function TicketScanPage() {
         setCashAmount(0);
         setCashMsg("");
         setHistory([]);
-        setHistHasMore(false);
+        resetPaging();
         setHistErr("");
         setHistFilter("all");
         setGate("ok"); // ประวัติของซุ้มนี้จะถูกโหลดจากเซิร์ฟเวอร์อัตโนมัติ
@@ -658,7 +755,7 @@ export default function TicketScanPage() {
     showResult(null);
     setUndoErr("");
     setHistory([]);
-    setHistHasMore(false);
+    resetPaging();
     setHistLoading(false);
     setHistErr("");
     setHistFilter("all");
@@ -671,6 +768,16 @@ export default function TicketScanPage() {
     setCashErr("");
     setCashMsg("");
     setCamOn(true);
+    setMenuOpen(false);
+    if (rotLocked) {
+      try {
+        (screen.orientation as unknown as OrientationLike | undefined)?.unlock?.();
+      } catch {
+        /* ข้ามได้ */
+      }
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      setRotLocked(false);
+    }
     setBooth(null);
     setUser("");
     setGate("locked");
@@ -761,13 +868,57 @@ export default function TicketScanPage() {
               </div>
             )}
           </div>
-          <button
-            type="button"
-            onClick={lock}
-            className="min-h-11 shrink-0 rounded-full border border-white/40 px-5 py-2.5 text-sm font-bold"
-          >
-            ออกจากระบบ
-          </button>
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="เมนู"
+              className={`relative z-30 flex h-11 w-11 items-center justify-center rounded-full ${
+                menuOpen ? "bg-white text-black" : "border border-white/40 text-white"
+              }`}
+            >
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M3 5h14M3 10h14M3 15h14" />
+              </svg>
+            </button>
+            {menuOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="ปิดเมนู"
+                  tabIndex={-1}
+                  onClick={() => setMenuOpen(false)}
+                  className="fixed inset-0 z-20 cursor-default"
+                />
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full z-30 mt-2 flex w-48 flex-col gap-2 rounded-2xl border border-white/15 bg-[#1f1f1f] p-2 shadow-xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={toggleRotLock}
+                    aria-pressed={rotLocked}
+                    className={`min-h-11 rounded-full px-4 py-2.5 text-sm font-bold ${
+                      rotLocked ? "bg-white text-black" : "border border-white/40 text-white"
+                    }`}
+                  >
+                    {rotLocked ? "ปลดล็อกหมุนจอ" : "ล็อกหมุนจอ"}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={lock}
+                    className="min-h-11 rounded-full border border-white/40 px-4 py-2.5 text-sm font-bold"
+                  >
+                    ออกจากระบบ
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </header>
 
         <div className="relative mt-4 aspect-[4/3] w-full overflow-hidden rounded-3xl border border-white/10 bg-black">
@@ -791,21 +942,19 @@ export default function TicketScanPage() {
           {busy && (
             <div className="absolute inset-x-0 bottom-0 bg-black/60 py-2 text-center text-sm font-semibold">กำลังตรวจสอบ...</div>
           )}
-        </div>
-
-        <div className="mt-3 flex items-center justify-between gap-3">
-          <p className="text-xs text-white/50">{camOn ? "เล็งบาร์โค้ดในตั๋วให้อยู่ในกรอบ" : "กล้องปิดอยู่"}</p>
           <button
             type="button"
             onClick={() => setCamOn((v) => !v)}
             aria-pressed={camOn}
-            className={`min-h-11 shrink-0 rounded-full px-5 py-2.5 text-sm font-bold ${
-              camOn ? "border border-white/40 text-white" : "bg-[#e50914] text-white"
+            className={`absolute right-3 top-3 z-10 min-h-11 rounded-full px-5 py-2.5 text-sm font-bold ${
+              camOn ? "border border-white/50 bg-black/60 text-white" : "bg-[#e50914] text-white"
             }`}
           >
             {camOn ? "ปิดกล้อง" : "เปิดกล้อง"}
           </button>
         </div>
+
+        <p className="mt-3 text-xs text-white/50">{camOn ? "เล็งบาร์โค้ดในตั๋วให้อยู่ในกรอบ" : "กล้องปิดอยู่"}</p>
 
         {camOn && zoomCap && (
           <div className="mt-3 flex items-center gap-3">
@@ -894,7 +1043,7 @@ export default function TicketScanPage() {
                 <button
                   key={f.key}
                   type="button"
-                  onClick={() => setHistFilter(f.key)}
+                  onClick={() => changeFilter(f.key)}
                   aria-pressed={histFilter === f.key}
                   className={`min-h-10 flex-1 rounded-full px-4 py-2 text-sm font-bold ${
                     histFilter === f.key ? "bg-white text-black" : "border border-white/30 text-white"
@@ -962,15 +1111,47 @@ export default function TicketScanPage() {
             </ul>
           )}
 
-          {histHasMore && (
-            <button
-              type="button"
-              onClick={() => loadHistory(true)}
-              disabled={histLoading}
-              className="mt-3 min-h-11 w-full rounded-full border border-white/30 px-5 py-2.5 text-sm font-bold disabled:opacity-50"
-            >
-              {histLoading ? "กำลังโหลด..." : "โหลดเพิ่ม"}
-            </button>
+          {histPages > 1 && (
+            <nav aria-label="หน้าประวัติ" className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => goPage(histPage - 1)}
+                disabled={histLoading || histPage <= 1}
+                aria-label="หน้าก่อนหน้า"
+                className="min-h-10 min-w-10 rounded-full border border-white/30 px-3 text-sm font-bold disabled:opacity-40"
+              >
+                ‹
+              </button>
+              {pageList(histPage, histPages).map((n, i) =>
+                n === "…" ? (
+                  <span key={`gap-${i}`} className="px-1 text-sm text-white/50">
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => goPage(n)}
+                    disabled={histLoading}
+                    aria-current={n === histPage ? "page" : undefined}
+                    className={`min-h-10 min-w-10 rounded-full px-3 text-sm font-bold disabled:opacity-60 ${
+                      n === histPage ? "bg-white text-black" : "border border-white/30 text-white"
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ),
+              )}
+              <button
+                type="button"
+                onClick={() => goPage(histPage + 1)}
+                disabled={histLoading || histPage >= histPages}
+                aria-label="หน้าถัดไป"
+                className="min-h-10 min-w-10 rounded-full border border-white/30 px-3 text-sm font-bold disabled:opacity-40"
+              >
+                ›
+              </button>
+            </nav>
           )}
         </section>
       </main>
