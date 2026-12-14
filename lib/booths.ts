@@ -1,6 +1,6 @@
-// บัญชีสำหรับยิงบาร์โค้ดที่หน้า /ticket: 14 ซุ้ม (ตั๋วเล่นซุ้ม ฿50) + 1 จุดรับตั๋วกระดาษ (staff)
+// บัญชีสำหรับยิงบาร์โค้ดที่หน้า /ticket: 21 ซุ้ม (ตั๋วเล่นซุ้ม ฿50) + 1 จุดรับตั๋วกระดาษ (staff)
 // ตั้ง username / รหัสผ่านใน .env.local ตาม key ของแต่ละบัญชี (รหัสผ่านยาวอย่างน้อย 8 ตัว ไม่ตั้ง = ปิดบัญชีนั้น)
-//   BOOTH_1_USER, BOOTH_1_PASSWORD ... BOOTH_14_USER, BOOTH_14_PASSWORD
+//   BOOTH_1_USER, BOOTH_1_PASSWORD ... BOOTH_21_USER, BOOTH_21_PASSWORD
 //   BOOTH_PAPER_USER, BOOTH_PAPER_PASSWORD
 // id ใช้เก็บในประวัติสแกน อย่าเปลี่ยนหลังเปิดใช้งานแล้ว (เปลี่ยน name ได้ตลอด)
 export type BoothKind = "play" | "paper";
@@ -21,6 +21,13 @@ export const BOOTHS: readonly Booth[] = [
   { id: "b12", key: "12", name: "ซุ้ม 12", kind: "play" },
   { id: "b13", key: "13", name: "ซุ้ม 13", kind: "play" },
   { id: "b14", key: "14", name: "ซุ้ม 14", kind: "play" },
+  { id: "b15", key: "15", name: "ซุ้ม 15", kind: "play" },
+  { id: "b16", key: "16", name: "ซุ้ม 16", kind: "play" },
+  { id: "b17", key: "17", name: "ซุ้ม 17", kind: "play" },
+  { id: "b18", key: "18", name: "ซุ้ม 18", kind: "play" },
+  { id: "b19", key: "19", name: "ซุ้ม 19", kind: "play" },
+  { id: "b20", key: "20", name: "ซุ้ม 20", kind: "play" },
+  { id: "b21", key: "21", name: "ซุ้ม 21", kind: "play" },
   { id: "paper", key: "PAPER", name: "จุดรับตั๋วกระดาษ", kind: "paper" },
 ];
 

@@ -13,6 +13,7 @@ const TARGET_KEY = "pd-game-target";
 const LEAD_BOOST = 2.5; // ขยายระยะห่างของอันดับ 1 จากอันดับ 2 (เท่าของระยะห่างจริง)
 const LEAD_PAD = 0.04; // ระยะห่างขั้นต่ำที่เพิ่มให้อันดับ 1 (สัดส่วนของถนน) เมื่อยอดนำจริง
 const LEAD_MAX = 0.97; // อันดับ 1 ที่ยังไม่ถึงเส้นชัย ไม่วิ่งเกินจุดนี้ (กันดูเหมือนชนะแล้ว)
+const TEAM_SIZE = 3; // จำนวนซุ้มต่อ 1 คัน
 
 type Gate = "loading" | "ok" | "locked";
 type Booth = { id: string; name: string; amount: number; ids?: string[]; members?: string[] };
@@ -32,7 +33,7 @@ const timeoutSignal = (ms: number): AbortSignal | undefined => {
 // ชื่อทีม
 const TEAM_NAMES = ["สายฟ้าแลบ", "จรวดสีชมพู", "พายุทอร์นาโด", "เสือเหลืองซิ่ง", "นินจาเทอร์โบ", "ลมกรดน้อย", "ดาวตกซิ่งโหด"];
 
-// สุ่มจับคู่ซุ้ม 2 ซุ้มต่อ 1 คัน (สุ่มแบบ seed คงที่ รีเฟรชแล้วคู่เดิม)
+// สุ่มจับกลุ่มซุ้ม TEAM_SIZE ซุ้ม (3) ต่อ 1 คัน (สุ่มแบบ seed คงที่ รีเฟรชแล้วกลุ่มเดิม)
 function makeTeams(list: Booth[]): Booth[] {
   const arr = [...list].sort((a, b) => (a.id < b.id ? -1 : 1));
   let seed = 20260;
@@ -47,7 +48,7 @@ function makeTeams(list: Booth[]): Booth[] {
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   const groups: Booth[][] = [];
-  for (let i = 0; i < arr.length; i += 2) groups.push(arr.slice(i, i + 2));
+  for (let i = 0; i < arr.length; i += TEAM_SIZE) groups.push(arr.slice(i, i + TEAM_SIZE));
   if (groups.length > 1 && groups[groups.length - 1].length === 1) {
     const last = groups.pop() as Booth[];
     groups[groups.length - 1].push(...last);
@@ -61,32 +62,32 @@ function makeTeams(list: Booth[]): Booth[] {
   }));
 }
 
-// ตัวเลขไล่ขึ้น/ลงนุ่ม ๆ เมื่อค่าเปลี่ยน
-function useCountUp(target: number, ms = 1400) {
-  const [val, setVal] = useState(0);
-  const ref = useRef(0);
+// ตัวเลขเงินที่ไล่ขึ้น/ลงนุ่ม ๆ เมื่อค่าเปลี่ยน: เขียนข้อความลง DOM ตรง ๆ ด้วย rAF (ไม่ setState ทุกเฟรม) ลดงานรีเรนเดอร์ตอนรถวิ่งพร้อมกันหลายคัน
+const COUNT_MS = 1400;
+function Money({ amount }: { amount: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const cur = useRef(0);
   useEffect(() => {
-    const from = ref.current;
-    if (from === target) return;
+    const el = ref.current;
+    if (!el) return;
+    const from = cur.current;
+    if (from === amount) {
+      el.textContent = `฿${baht(amount)}`;
+      return;
+    }
     let raf = 0;
     const t0 = performance.now();
     const step = (now: number) => {
-      const p = Math.min(1, (now - t0) / ms);
-      const v = Math.round(from + (target - from) * (1 - Math.pow(1 - p, 3)));
-      ref.current = v;
-      setVal(v);
+      const p = Math.min(1, (now - t0) / COUNT_MS);
+      const v = Math.round(from + (amount - from) * (1 - Math.pow(1 - p, 3)));
+      cur.current = v;
+      el.textContent = `฿${baht(v)}`;
       if (p < 1) raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [target, ms]);
-  return val;
-}
-
-// ตัวเลขเงินที่ไล่ขึ้นเอง: แยกเป็นคอมโพเนนต์เล็ก ๆ เพื่อให้เฉพาะตัวเลขรีเรนเดอร์ทุกเฟรม (ไม่ลากรถ/ฉากหลังทั้งหน้ารีเรนเดอร์ตามด้วย)
-function Money({ amount }: { amount: number }) {
-  const shown = useCountUp(amount);
-  return <>฿{baht(shown)}</>;
+  }, [amount]);
+  return <span ref={ref}>฿{baht(0)}</span>;
 }
 
 // แอนิเมชันตอนรถเคลื่อนที่ สุ่ม 1 แบบใหม่ทุกครั้งที่ยอดเพิ่ม (รถวิ่งอยู่แล้วก็สุ่มใหม่):
@@ -94,11 +95,24 @@ function Money({ amount }: { amount: number }) {
 const MOVE_STYLES = ["plain", "bounce", "spin", "smoke", "fire"] as const;
 type MoveStyle = (typeof MOVE_STYLES)[number];
 type Anim = { style: MoveStyle; n: number }; // n = ลำดับครั้งที่เล่น
+const MAX_FIRE = 2; // ติดไฟพร้อมกันได้ไม่เกินกี่คัน (ไฟมีวงกลมแอนิเมชันเยอะ ถ้าติดพร้อมกันหลายคันจะกระตุก)
+const NON_FIRE_STYLES = MOVE_STYLES.filter((s) => s !== "fire");
 let animSeq = 0;
 const pickStyle = (): MoveStyle => MOVE_STYLES[Math.floor(Math.random() * MOVE_STYLES.length)];
 const withMoving = (m: Map<string, Anim>, ids: string[]) => {
   const n = new Map(m);
-  for (const id of ids) n.set(id, { style: pickStyle(), n: ++animSeq });
+  let fires = 0;
+  n.forEach((a) => {
+    if (a.style === "fire") fires++;
+  });
+  for (const id of ids) {
+    const was = n.get(id)?.style === "fire";
+    let s = pickStyle();
+    if (s === "fire" && !was && fires >= MAX_FIRE) s = NON_FIRE_STYLES[Math.floor(Math.random() * NON_FIRE_STYLES.length)];
+    if (was && s !== "fire") fires--;
+    if (!was && s === "fire") fires++;
+    n.set(id, { style: s, n: ++animSeq });
+  }
   return n;
 };
 const withoutMoving = (m: Map<string, Anim>, id: string) => {
@@ -112,9 +126,10 @@ const withoutMoving = (m: Map<string, Anim>, id: string) => {
 //   1) ลบบล็อกนี้ทั้งหมด ตั้งแต่ DEMO START ถึง DEMO END
 //   2) ค้นหาคำว่า "DEMO:" ใน GamePage แล้วทำตามคอมเมนต์ท้ายบรรทัดนั้นให้ครบ (มี 9 จุด)
 // ไม่มีส่วนอื่นของโค้ดที่พึ่งบล็อกนี้ และโหมดนี้ไม่เขียน/ไม่แก้ข้อมูลจริงเลย
-const DEMO_BOOTHS = 14; // จำนวนซุ้มปลอม (จับคู่เป็น 7 ทีม)
+const DEMO_BOOTHS = 21; // จำนวนซุ้มปลอม (จับกลุ่มเป็น 7 ทีม ทีมละ 3 ซุ้ม)
 const DEMO_GOAL = 30000; // เส้นชัยของโหมดทดสอบ (ไม่ใช้ค่าที่ตั้งไว้จริง)
 const DEMO_TICK_MS = 1400; // ทุกกี่ ms ที่สุ่มยอดเพิ่มหนึ่งรอบ (ถี่ + ก้าวเล็ก = ลื่น)
+const DEMO_STAGGER_MS = 700; // กระจายเวลาเริ่มแอนิเมชันของแต่ละซุ้มในรอบเดียวกัน ไม่ให้ทุกคันเริ่มพร้อมกันในเฟรมเดียว (กันกระตุก)
 
 // จังหวะของแต่ละซุ้ม: วิ่งปกติ / หยุดนิ่ง / พุ่มแซง (สลับกันไปเรื่อย ๆ)
 type Pace = { mode: "cruise" | "stall" | "sprint"; left: number };
@@ -160,19 +175,23 @@ function useDemoRace() {
     });
     cur.current = next;
     setBooths(next);
-    if (grown.length) {
-      setMoving((m) => withMoving(m, grown));
-      for (const id of grown) {
-        const old = offs.current.get(id);
-        if (old) clearTimeout(old);
-        offs.current.set(
-          id,
-          setTimeout(() => {
-            setMoving((m) => withoutMoving(m, id));
-            offs.current.delete(id);
-          }, MOVE_MS),
-        );
-      }
+    // เริ่มแอนิเมชันของแต่ละซุ้มคนละจังหวะ (กระจายภายใน DEMO_STAGGER_MS) แทนที่จะเริ่มพร้อมกันทั้งหมดในเฟรมเดียว
+    for (const id of grown) {
+      const old = offs.current.get(id);
+      if (old) clearTimeout(old);
+      offs.current.set(
+        id,
+        setTimeout(() => {
+          setMoving((m) => withMoving(m, [id]));
+          offs.current.set(
+            id,
+            setTimeout(() => {
+              setMoving((m) => withoutMoving(m, id));
+              offs.current.delete(id);
+            }, MOVE_MS),
+          );
+        }, randInt(0, DEMO_STAGGER_MS)),
+      );
     }
     if (makeTeams(next).some((t) => t.amount >= DEMO_GOAL) && tick.current) {
       clearInterval(tick.current);
@@ -228,8 +247,8 @@ function DemoBadge() {
 // ===== DEMO END ==================================================================
 
 // ===== ลมหนาว: ทุก COLD_EVERY_MS สุ่มทีมมาแช่แข็ง 1 ทีม (หยุดนิ่ง แต่ยอดเงินยังเข้า) ละลายแล้วกลับไปวิ่งตามยอดตัวเอง =====
-const COLD_EVERY_MS = 60000; // ลมหนาวมาทุกกี่ ms
-const FREEZE_MS = 20000; // น้ำแข็งค้างนานกี่ ms
+const COLD_EVERY_MS = 90000; // ลมหนาวมาทุกกี่ ms (1 นาที 30 วิ)
+const FREEZE_MS = 5000; // น้ำแข็งค้างนานกี่ ms
 const WIND_LEAD_MS = 2500; // ลมพัดผ่านก่อนกี่ ms แล้วค่อยแข็ง
 const WIND_MS = 4500; // เอฟเฟกต์ลมแสดงนานกี่ ms
 const ICE_FADE_MS = 1600; // ค้างก้อนน้ำแข็งไว้กี่ ms หลังละลาย (ให้เล่นแอนิเมชันละลายจบก่อนถอดออกจาก DOM)
@@ -293,7 +312,8 @@ const HEAD_BLUE_OUT_MS = 1800; // สีฟ้าค่อย ๆ จางก�
 const HEAD_BLUE_ON = "sepia(1) hue-rotate(165deg) saturate(2.6) brightness(1.08)";
 const HEAD_BLUE_OFF = "sepia(0) hue-rotate(0deg) saturate(1) brightness(1)";
 
-const GUN_CYCLE_MS = 10000; // อันดับ 1 ยิงปืน 10 วิ แล้วเก็บปืน 10 วิ สลับกันไปเรื่อย ๆ
+const GUN_SHOOT_MS = 6000; // อันดับ 1 ยิงปืน 6 วิ
+const GUN_HOLD_MS = 10000; // แล้วเก็บปืน 10 วิ สลับกันไปเรื่อย ๆ
 const GUN_FADE_MS = 1500; // ค้างปืนไว้กี่ ms หลังเสียอันดับ 1 (ให้เล่นแอนิเมชันจางหายจบก่อนค่อยถอดออกจาก DOM)
 // แบงก์ที่พุ่งออกจากปากกระบอก: x/y = ระยะที่ลอยไป (cqh) r = องศาที่หมุน d = หน่วงเริ่ม (วินาที)
 const GUN_BILLS = [
@@ -484,7 +504,7 @@ const GOLD_HEAD_FILTER =
   "drop-shadow(0.6cqh 0 0 #ffd54a) drop-shadow(-0.6cqh 0 0 #ffd54a) drop-shadow(0 0.6cqh 0 #ffd54a) drop-shadow(0 -0.6cqh 0 #ffd54a) drop-shadow(0 0 1.2cqh rgba(255,213,74,0.85))";
 
 // ปืนของเล่นสีแดงอ้วน ๆ (ไม่มีเส้นกรอบ) ข้างหัวอันดับ 1 ยิงแบงก์ออกมาเรื่อย ๆ (on = กำลังนำ: ปรากฏนุ่ม ๆ / เลิกนำ: จางหายนุ่ม ๆ)
-const GUN_FIRE_AT_MS = 7000; // ยิงไปได้ 7 วิ แล้วปลายปืนติดไฟ 3 วิที่เหลือของรอบยิง
+const GUN_FIRE_AT_MS = GUN_SHOOT_MS - 2000; // ยิงไปได้ 4 วิ แล้วปลายปืนติดไฟ 2 วิที่เหลือของรอบยิง
 const MUZZLE_SCALE = 0.8; // ขนาดไฟปลายปืน (ในหน่วย viewBox ของปืน)
 const MUZZLE_EMBERS = EMBERS.filter((_, k) => k % 2 === 0);
 function GunFx({ on, fire, flame }: { on: boolean; fire: boolean; flame: boolean }) {
@@ -688,15 +708,15 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
   // ปืนอยู่ใน DOM เฉพาะตอนนำ + ช่วงจางหาย; ติดตั้งก่อนแล้วค่อยเปิดอีก 2 เฟรม เพื่อให้ปรากฏแบบ fade-in นุ่ม ๆ
   const [gunMount, setGunMount] = useState(false);
   const [gunOn, setGunOn] = useState(false);
-  const [gunPhase, setGunPhase] = useState(true); // true = ช่วงยิง, false = ช่วงเก็บปืน (สลับทุก GUN_CYCLE_MS ตอนเป็นอันดับ 1)
+  const [gunPhase, setGunPhase] = useState(true); // true = ช่วงยิง (GUN_SHOOT_MS), false = ช่วงเก็บปืน (GUN_HOLD_MS) สลับกันตอนเป็นอันดับ 1
   useEffect(() => {
     if (!gold) {
       setGunPhase(true); // ขึ้นอันดับ 1 ครั้งใหม่ เริ่มที่ช่วงยิงก่อน
       return;
     }
-    const t = setInterval(() => setGunPhase((p) => !p), GUN_CYCLE_MS);
-    return () => clearInterval(t);
-  }, [gold]);
+    const t = setTimeout(() => setGunPhase((p) => !p), gunPhase ? GUN_SHOOT_MS : GUN_HOLD_MS);
+    return () => clearTimeout(t);
+  }, [gold, gunPhase]);
   const gunWanted = gold && gunPhase && !frozen; // ติดน้ำแข็งอยู่ ไม่ยิง
   useEffect(() => {
     if (gunWanted) {
@@ -820,7 +840,8 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
               transform: gold ? `scale(${HEAD_LEAD_SCALE})` : "scale(1)",
             }}
           >
-            <div ref={swayRef} className="absolute inset-0" style={{ transformOrigin: "50% 100%" }}>
+            {/* willChange: ให้ชั้นหัวที่โยกทุกเฟรมถูกแยกเป็นเลเยอร์ของ GPU ฟิลเตอร์ drop-shadow จะไม่ถูกคำนวณใหม่ทุกเฟรม */}
+            <div ref={swayRef} className="absolute inset-0" style={{ transformOrigin: "50% 100%", willChange: "transform" }}>
               {broken ? (
                 <span aria-hidden className="flex h-full w-full select-none items-end justify-center" style={{ fontSize: "28cqh", lineHeight: 1, textShadow: gold ? "0 0 1.2cqh #ffd54a, 0 0 0.6cqh #ffd54a" : undefined, filter: headTint.filter, transition: headTint.transition }}>
                   {fallback}
@@ -1352,13 +1373,16 @@ function StartSign() {
   );
 }
 
-function Chip({ booth, idx, rank, elRef }: { booth: Booth; idx: number; rank: number; elRef?: (el: HTMLDivElement | null) => void }) {
+// order = ลำดับการจัดวางด้วย CSS (flex order) ไม่ย้ายโหนดใน DOM จึงไม่ทำให้ transition/รูปหัวสะดุดตอนสลับอันดับไว ๆ
+function Chip({ booth, idx, rank, order, elRef }: { booth: Booth; idx: number; rank: number; order: number; elRef?: (el: HTMLDivElement | null) => void }) {
   const [broken, setBroken] = useState(false);
   return (
     <div
       ref={elRef}
       className="flex items-center font-bold text-white"
       style={{
+        order,
+        willChange: "transform",
         gap: "0.9cqmin",
         padding: "0.5cqmin 1.6cqmin 0.5cqmin 0.8cqmin",
         fontSize: "2.2cqmin",
@@ -1390,7 +1414,8 @@ function Chip({ booth, idx, rank, elRef }: { booth: Booth; idx: number; rank: nu
           {(booth.members ?? []).join(" + ")}
         </span>
       </span>
-      <span className="whitespace-nowrap font-extrabold text-[#fff3a0]" style={{ fontVariantNumeric: "tabular-nums" }}>
+      {/* จองความกว้างตัวเลขไว้ ตัวเลขไล่ขึ้นแล้วป้ายไม่ขยายจนแถวขยับ/ลู่แข่งถูกบีบ */}
+      <span className="whitespace-nowrap font-extrabold text-[#fff3a0]" style={{ fontVariantNumeric: "tabular-nums", display: "inline-block", minWidth: "9ch", textAlign: "right" }}>
         <Money amount={booth.amount} />
       </span>
     </div>
@@ -1400,6 +1425,7 @@ function Chip({ booth, idx, rank, elRef }: { booth: Booth; idx: number; rank: nu
 const RANK_ROW = 6; // แถวบนมี 6 ใบ ที่เหลือ (ใบที่ 7) ลงแถวล่าง
 
 // แผงอันดับ: ตำแหน่งตายตัว 2 บรรทัด (6 + 1) เมื่ออันดับเปลี่ยน การ์ดจะเลื่อนไปที่ใหม่อย่างนุ่มนวล (FLIP)
+// โหนดใน DOM เรียงคงที่ (ตามคัน) แล้วจัดตำแหน่งด้วย CSS order เพื่อไม่ให้ React ย้ายโหนด (การย้ายโหนดทำให้ transition ถูกตัดและหน้าจอกระพริบ)
 function RankBoard({ items }: { items: { booth: Booth; idx: number; rank: number }[] }) {
   const els = useRef<Map<string, HTMLDivElement>>(new Map());
   const last = useRef<Map<string, { x: number; y: number; slot: number }>>(new Map());
@@ -1415,8 +1441,19 @@ function RankBoard({ items }: { items: { booth: Booth; idx: number; rank: number
       next.set(it.booth.id, { x, y, slot });
       const old = last.current.get(it.booth.id);
       if (!old || reduce || old.slot === slot) return;
-      const dx = old.x - x;
-      const dy = old.y - y;
+      // ตำแหน่งที่ตาเห็นอยู่ตอนนี้ = ตำแหน่งเดิมใน layout + ระยะที่ transition กำลังเลื่อนค้างอยู่ (ถ้าสลับซ้อนกลางทางจะต่อจากจุดเดิม ไม่กระโดด)
+      let tx = 0;
+      let ty = 0;
+      try {
+        const cur = getComputedStyle(el).transform;
+        if (cur && cur !== "none") {
+          const m = new DOMMatrixReadOnly(cur);
+          tx = m.m41;
+          ty = m.m42;
+        }
+      } catch {}
+      const dx = old.x + tx - x;
+      const dy = old.y + ty - y;
       if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
       el.style.transition = "none";
       el.style.transform = `translate(${dx}px, ${dy}px)`;
@@ -1427,20 +1464,27 @@ function RankBoard({ items }: { items: { booth: Booth; idx: number; rank: number
     last.current = next;
   });
 
-  const nodes = items.map((it) => (
-    <Chip
-      key={it.booth.id}
-      booth={it.booth}
-      idx={it.idx}
-      rank={it.rank}
-      elRef={(el) => {
-        if (el) els.current.set(it.booth.id, el);
-        else els.current.delete(it.booth.id);
-      }}
-    />
-  ));
-  // อาร์เรย์เดียว key คงที่ ให้การ์ดย้ายแถวได้โดยไม่ถูกสร้างใหม่
-  const children = [...nodes.slice(0, RANK_ROW), ...(nodes.length > RANK_ROW ? [<div key="rank-break" aria-hidden className="basis-full" style={{ height: 0, margin: "-0.5cqmin 0" }} />] : []), ...nodes.slice(RANK_ROW)];
+  // เรียงโหนดตามคัน (คงที่) ส่วนตำแหน่งบนจอใช้ order = slot * 2
+  const nodes = items
+    .map((it, slot) => ({ it, slot }))
+    .sort((a, b) => a.it.idx - b.it.idx)
+    .map(({ it, slot }) => (
+      <Chip
+        key={it.booth.id}
+        booth={it.booth}
+        idx={it.idx}
+        rank={it.rank}
+        order={slot * 2}
+        elRef={(el) => {
+          if (el) els.current.set(it.booth.id, el);
+          else els.current.delete(it.booth.id);
+        }}
+      />
+    ));
+  const children = [
+    ...nodes,
+    ...(items.length > RANK_ROW ? [<div key="rank-break" aria-hidden className="basis-full" style={{ order: RANK_ROW * 2 - 1, height: 0, margin: "-0.5cqmin 0" }} />] : []),
+  ];
 
   return (
     <div className="relative flex shrink-0 flex-wrap items-center justify-center" style={{ gap: "1cqmin", padding: "0 3cqw" }}>
@@ -1784,7 +1828,7 @@ export default function GamePage() {
           border-radius: 3cqh;
           background: repeating-conic-gradient(#14123a 0% 25%, #fff 0% 50%) 0 0 / 6cqh 6cqh;
         }
-        .pg-car { transition: left 2.4s cubic-bezier(0.25, 0.8, 0.25, 1), transform 2.4s cubic-bezier(0.25, 0.8, 0.25, 1); }
+        .pg-car { transition: left 2.4s cubic-bezier(0.25, 0.8, 0.25, 1), transform 2.4s cubic-bezier(0.25, 0.8, 0.25, 1); will-change: left, transform; }
         @keyframes pgBill {
           0% { transform: translate(-50%, -50%) scale(0.3) rotate(0deg); opacity: 0; }
           10% { transform: translate(-50%, -50%) translate(calc(var(--bx) * 0.12), calc(var(--by) * 0.12)) scale(1.2) rotate(calc(var(--br) * 0.1)); opacity: 1; }
