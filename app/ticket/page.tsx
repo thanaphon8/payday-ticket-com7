@@ -41,6 +41,7 @@ const CASH_MAX = 100000; // เงินสดสูงสุดต่อรา�
 const HIST_PAGE = 30; // จำนวนรายการประวัติต่อหน้า
 const HIST_REFRESH_MS = 30000; // รีเฟรชประวัติอัตโนมัติ (เห็นรายการจากเครื่องอื่นของซุ้มเดียวกัน)
 const STALL_CHECK_MS = 2500; // เช็กว่าภาพกล้องค้างหรือไม่
+const PHONE_MAX_SIDE = 768; // จอด้านสั้นเล็กกว่านี้ + จอสัมผัส = มือถือ (ล็อกแนวตั้งให้อัตโนมัติ)
 
 const META: Record<ResultKind, { title: string; sub: string; bg: string }> = {
   ok: { title: "ผ่าน", sub: "ตัดตั๋วแล้ว", bg: "bg-green-600" },
@@ -273,13 +274,10 @@ const GUN_FADE_MS = 1500; // ค้างปืนไว้ตอนจางห
 const FIRE_FADE_MS = 1800; // ค้างไฟไว้ตอนหรี่
 const GUN_FIRE_AT_MS = GUN_SHOOT_MS - 2000; // ยิงไปได้ 4 วิ ปลายปืนติดไฟ 2 วิที่เหลือ
 const MUZZLE_SCALE = 0.8; // ขนาดไฟปลายปืน
-const LIFT_MS = 4000; // ยกล้อ + ไฟ นานกี่ ms
-const REST_MS = 2500; // พักระหว่างท่า
-// จังหวะวนไป: ยกล้อ → พัก → ยิงปืน → พัก
+const REST_MS = 2500; // พักระหว่างรอบ
+// จังหวะวนไป: ยกล้อ + ยิงปืนเงินพร้อมกัน → พัก
 const MASCOT_CYCLE = [
-  { k: "lift", ms: LIFT_MS },
-  { k: "rest", ms: REST_MS },
-  { k: "gun", ms: GUN_SHOOT_MS },
+  { k: "both", ms: GUN_SHOOT_MS },
   { k: "rest", ms: REST_MS },
 ] as const;
 
@@ -466,21 +464,21 @@ function GunBills({ on }: { on: boolean }) {
 }
 
 // ตัวการ์ตูนเล็ก (หัวคนขับ + รถ) ประจำซุ้ม แสดงเหนือปุ่มรับเงินสด
-// หัวส่ายตลอด + ยกล้อ/ไฟ กับ ยิงปืนเงิน สลับกันวนไป (MASCOT_CYCLE)
-function BoothMascot({ idx }: { idx: number }) {
+// หัวส่ายตลอด + ยกล้อ/ไฟ พร้อมยิงปืนเงินพร้อมกัน แล้วพัก วนไป (MASCOT_CYCLE)
+function BoothMascot({ idx, scale = 1 }: { idx: number; scale?: number }) {
   const [broken, setBroken] = useState(false);
   const kind = CAR_KINDS[idx % CAR_KINDS.length];
   const color = COLORS[idx % COLORS.length];
 
-  // จังหวะ: ยกล้อ → พัก → ยิงปืน → พัก วนไป
+  // จังหวะ: ยกล้อ + ยิงปืนพร้อมกัน → พัก วนไป
   const [step, setStep] = useState(0);
   useEffect(() => {
     const t = setTimeout(() => setStep((s) => (s + 1) % MASCOT_CYCLE.length), MASCOT_CYCLE[step].ms);
     return () => clearTimeout(t);
   }, [step]);
   const phase = MASCOT_CYCLE[step].k;
-  const fire = phase === "lift"; // ยกล้อ + ไฟล้อ/ท่อ + ควัน
-  const gold = phase === "gun"; // ถือปืน: หัวขยาย + กรอบทองเหมือนอันดับ 1
+  const fire = phase === "both"; // ยกล้อ + ไฟล้อ/ท่อ + ควัน
+  const gold = phase === "both"; // ถือปืน: หัวขยาย + กรอบทองเหมือนอันดับ 1
 
   // ไฟอยู่ใน DOM เฉพาะตอนติด + ช่วงหรี่ไฟ
   const [fireHold, setFireHold] = useState(false);
@@ -572,9 +570,9 @@ function BoothMascot({ idx }: { idx: number }) {
   const headFilter = gold ? GOLD_HEAD_FILTER : PLAIN_HEAD_FILTER;
 
   return (
-    <div aria-hidden="true" className="mt-4 flex items-end justify-center" style={{ height: 64 }}>
+    <div aria-hidden="true" className="mb-6 flex items-end justify-center" style={{ height: 64 * scale }}>
       <style>{MASCOT_CSS}</style>
-      <div className="relative" style={{ height: 52, aspectRatio: "120 / 74" }}>
+      <div className="relative" style={{ height: 52, aspectRatio: "120 / 74", transform: `scale(${scale})`, transformOrigin: "50% 100%" }}>
         {fire && (
           <>
             <span aria-hidden className="pg-puff" style={{ animationDelay: "0s" }} />
@@ -729,10 +727,8 @@ export default function TicketScanPage() {
   const [zoomCap, setZoomCap] = useState<{ min: number; max: number; step: number } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [manual, setManual] = useState("");
-  const [rotLocked, setRotLocked] = useState(false); // ล็อกไม่ให้หน้าจอหมุน
-  const [rotSoft, setRotSoft] = useState(false); // ล็อกแบบซอฟต์ (หมุนเนื้อหากลับเอง) ใช้เมื่อเบราว์เซอร์ล็อกจริงไม่ได้ เช่น iPhone/iPad
-  const [vp, setVp] = useState({ w: 0, h: 0, a: 0 }); // ขนาดจอ + มุมเครื่อง (ใช้กับล็อกแบบซอฟต์)
-  const [menuOpen, setMenuOpen] = useState(false); // เมนู 3 ขีด (ล็อกหมุนจอ / ออกจากระบบ)
+  const [vp, setVp] = useState({ w: 0, h: 0, a: 0, phone: false }); // ขนาดจอ + มุมเครื่อง + เป็นมือถือหรือไม่ (ล็อกแนวตั้งตลอด)
+  const [menuOpen, setMenuOpen] = useState(false); // เมนู 3 ขีด (ออกจากระบบ)
   const [boothIds, setBoothIds] = useState<string[]>([]); // id ซุ้มที่ร่วมแข่งทั้งหมด (ไว้หาว่าซุ้มนี้อยู่คันไหนในหน้า game)
 
   // ประวัติ + ยอดรวม (เก็บที่เซิร์ฟเวอร์ตามซุ้ม ทุกเครื่องเห็นเหมือนกัน)
@@ -753,12 +749,14 @@ export default function TicketScanPage() {
   const [cashBusy, setCashBusy] = useState(false);
   const [cashErr, setCashErr] = useState("");
   const [cashMsg, setCashMsg] = useState(""); // ข้อความหลังบันทึกเงินสดสำเร็จ
+  const [cashDone, setCashDone] = useState<{ amount: number } | null>(null); // หน้าแสดงผลหลังรับเงินสดสำเร็จ
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const trackRef = useRef<MediaStreamTrack | null>(null);
   const busyRef = useRef(false);
   const resultRef = useRef<ScanResult | null>(null);
   const cashOpenRef = useRef(false);
+  const cashDoneRef = useRef(false);
   const cashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
   const pendRef = useRef<{ code: string; count: number; at: number }>({ code: "", count: 0, at: 0 });
@@ -769,6 +767,7 @@ export default function TicketScanPage() {
   const cursorsRef = useRef<(string | undefined)[]>([undefined]); // cursors[i] = ค่า before ของหน้า i+1
   const loadHistRef = useRef<() => void>(() => {});
   cashOpenRef.current = cashOpen;
+  cashDoneRef.current = cashDone !== null;
   filterRef.current = histFilter;
 
   // เช็กว่าล็อกอินซุ้มอยู่แล้วหรือยัง (cookie 12 ชั่วโมง)
@@ -889,7 +888,7 @@ export default function TicketScanPage() {
   const submit = useCallback(
     async (raw: string) => {
       const code = raw.trim().toUpperCase();
-      if (!code || busyRef.current || resultRef.current || cashOpenRef.current) return;
+      if (!code || busyRef.current || resultRef.current || cashOpenRef.current || cashDoneRef.current) return;
       const now = Date.now();
       if (lastRef.current.code === code && now - lastRef.current.at < COOLDOWN_MS) return;
       lastRef.current = { code, at: now };
@@ -991,7 +990,7 @@ export default function TicketScanPage() {
 
   // เปิด/ปิดแผงกรอกเงินสด
   function openCash() {
-    if (busyRef.current || resultRef.current) return;
+    if (busyRef.current || resultRef.current || cashDoneRef.current) return;
     setCashInput("");
     setCashErr("");
     setCashOpen(true);
@@ -1002,6 +1001,14 @@ export default function TicketScanPage() {
     setCashInput("");
     setCashErr("");
     lastRef.current.at = Date.now(); // กล้องไม่อ่านซ้ำทันทีหลังปิดแผง
+    pendRef.current = { code: "", count: 0, at: 0 };
+    resumeCam();
+  }
+
+  // ปิดหน้าแสดงผลเงินสด แล้วสแกนต่อ
+  function dismissCash() {
+    setCashDone(null);
+    lastRef.current.at = Date.now();
     pendRef.current = { code: "", count: 0, at: 0 };
     resumeCam();
   }
@@ -1037,10 +1044,7 @@ export default function TicketScanPage() {
       setCashInput("");
       lastRef.current.at = Date.now();
       pendRef.current = { code: "", count: 0, at: 0 };
-      setCashMsg(`บันทึกเงินสด ${baht(amount)} แล้ว`);
-      if (cashTimer.current) clearTimeout(cashTimer.current);
-      cashTimer.current = setTimeout(() => setCashMsg(""), 4000);
-      resumeCam();
+      setCashDone({ amount });
     } catch {
       setCashErr("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง");
     } finally {
@@ -1048,84 +1052,39 @@ export default function TicketScanPage() {
     }
   }
 
-  // ล็อก/ปลดล็อกการหมุนหน้าจอ
-  // 1) ลองล็อกจริงก่อน (Android Chrome: ต้องเข้าเต็มจอก่อน)
-  // 2) ถ้าเบราว์เซอร์ไม่รองรับ (iPhone/iPad ไม่มี screen.orientation.lock) ใช้ล็อกแบบซอฟต์: เมื่อเครื่องหมุนเป็นแนวนอน จะหมุนเนื้อหากลับให้ยังเป็นแนวตั้งเหมือนเดิม
-  async function toggleRotLock() {
-    const so = (typeof screen !== "undefined" ? screen.orientation : undefined) as unknown as OrientationLike | undefined;
-    if (rotLocked) {
-      if (!rotSoft) {
-        try {
-          so?.unlock?.();
-        } catch {
-          /* ข้ามได้ */
-        }
-        if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
-      }
-      setRotSoft(false);
-      setRotLocked(false);
-      setMenuOpen(false);
-      return;
-    }
-    setNote("");
-    if (so?.lock && typeof document.documentElement.requestFullscreen === "function") {
-      try {
-        if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
-        await so.lock(so.type); // ล็อกตามแนวที่ถืออยู่ตอนนี้ (แนวตั้ง/แนวนอน)
-        setRotSoft(false);
-        setRotLocked(true);
-        setMenuOpen(false);
-        return;
-      } catch {
-        if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
-        // ล็อกจริงไม่ได้ ไปต่อที่ล็อกแบบซอฟต์
-      }
-    }
-    // ล็อกแบบซอฟต์ รองรับเฉพาะตอนถือแนวตั้งอยู่
-    if (window.innerWidth > window.innerHeight) {
-      setNote("ถือเครื่องแนวตั้งก่อน แล้วกดล็อกหมุนจออีกครั้ง");
-      setMenuOpen(false);
-      return;
-    }
-    setVp({ w: window.innerWidth, h: window.innerHeight, a: deviceAngle() });
-    setRotSoft(true);
-    setRotLocked(true);
-    setMenuOpen(false);
-  }
-
-  // ออกจากโหมดเต็มจอเอง (เช่น กดย้อนกลับ) = การล็อกหลุดแล้ว ให้ปุ่มกลับเป็นสถานะปลดล็อก (เฉพาะล็อกจริง)
+  // ล็อกแนวตั้งตลอดบนมือถือ (ไม่ต้องกดปุ่ม)
+  // 1) พยายามล็อกจริงเงียบ ๆ (ได้ผลในบางเบราว์เซอร์/แอปที่ติดตั้งไว้ ส่วน iPhone/iPad ไม่รองรับ)
+  // 2) ล็อกแบบซอฟต์เสมอ: ถ้าเครื่องหมุนเป็นแนวนอน จะหมุนเนื้อหากลับให้ยังเป็นแนวตั้ง (ดู softStyle ด้านล่าง)
   useEffect(() => {
-    if (!rotLocked || rotSoft) return;
-    const onFs = () => {
-      if (!document.fullscreenElement) {
-        try {
-          (screen.orientation as unknown as OrientationLike | undefined)?.unlock?.();
-        } catch {
-          /* ข้ามได้ */
-        }
-        setRotLocked(false);
-      }
+    try {
+      const so = screen.orientation as unknown as OrientationLike | undefined;
+      so?.lock?.("portrait")?.catch(() => {});
+    } catch {
+      /* ไม่รองรับ ข้ามได้ */
+    }
+  }, []);
+
+  // ติดตามขนาดจอ + มุมเครื่อง (ใช้หมุนเนื้อหากลับเป็นแนวตั้งบนมือถือ)
+  useEffect(() => {
+    const upd = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const coarse = window.matchMedia("(pointer: coarse)").matches;
+      setVp({ w, h, a: deviceAngle(), phone: coarse && Math.min(w, h) < PHONE_MAX_SIDE });
     };
-    document.addEventListener("fullscreenchange", onFs);
-    return () => document.removeEventListener("fullscreenchange", onFs);
-  }, [rotLocked, rotSoft]);
-
-  // ล็อกแบบซอฟต์: ติดตามขนาดจอ + มุมเครื่อง เพื่อหมุนเนื้อหากลับ
-  useEffect(() => {
-    if (!rotLocked || !rotSoft) return;
-    const upd = () => setVp({ w: window.innerWidth, h: window.innerHeight, a: deviceAngle() });
     upd();
-    window.addEventListener("resize", upd);
-    window.addEventListener("orientationchange", upd);
     // iOS อัปเดตขนาดช้ากว่าอีเวนต์ orientationchange เล็กน้อย
-    const onOri = () => setTimeout(upd, 250);
+    const onOri = () => {
+      upd();
+      setTimeout(upd, 250);
+    };
+    window.addEventListener("resize", upd);
     window.addEventListener("orientationchange", onOri);
     return () => {
       window.removeEventListener("resize", upd);
-      window.removeEventListener("orientationchange", upd);
       window.removeEventListener("orientationchange", onOri);
     };
-  }, [rotLocked, rotSoft]);
+  }, []);
 
   // ค่าที่กล้องอ่านได้: กรองรูปแบบรหัส + ต้องอ่านได้ค่าเดิมติดกัน CONFIRM_READS ครั้งก่อนส่ง
   const onCamRead = useCallback((raw: string) => {
@@ -1383,6 +1342,7 @@ export default function TicketScanPage() {
         setCashCount(0);
         setCashAmount(0);
         setCashMsg("");
+        setCashDone(null);
         setHistory([]);
         resetPaging();
         setHistErr("");
@@ -1413,25 +1373,32 @@ export default function TicketScanPage() {
     setCashInput("");
     setCashErr("");
     setCashMsg("");
+    setCashDone(null);
     setCamOn(true);
     setMenuOpen(false);
-    if (rotLocked) {
-      if (!rotSoft) {
-        try {
-          (screen.orientation as unknown as OrientationLike | undefined)?.unlock?.();
-        } catch {
-          /* ข้ามได้ */
-        }
-        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      }
-      setRotSoft(false);
-      setRotLocked(false);
-    }
     setBooth(null);
     setBoothIds([]);
     setUser("");
     setGate("locked");
   }
+
+  // ล็อกแนวตั้งตลอดบนมือถือ: เครื่องหมุนเป็นแนวนอน → หมุนทั้งหน้ากลับให้ยังเป็นแนวตั้ง
+  // มุม 90 = เครื่องหมุนทวนเข็ม → หมุนเนื้อหา -90°, มุมอื่น (-90/270) = หมุนตามเข็ม → +90°
+  const softActive = vp.phone && vp.w > vp.h;
+  const softStyle: CSSProperties | undefined = softActive
+    ? {
+        position: "fixed",
+        top: 0,
+        left: 0,
+        width: vp.h,
+        height: vp.w,
+        minHeight: 0,
+        overflowY: "auto",
+        overflowX: "hidden",
+        transformOrigin: "top left",
+        transform: vp.a === 90 ? "rotate(-90deg) translateX(-100%)" : "rotate(90deg) translateY(-100%)",
+      }
+    : undefined;
 
   const shell = `min-h-screen bg-[#141414] text-white [color-scheme:dark] ${appFont.className}`;
   // ช่องกรอกต้องใช้ตัวอักษรอย่างน้อย 16px (text-base) ไม่งั้น iOS Safari จะซูมหน้าจอตอนแตะช่อง
@@ -1440,7 +1407,7 @@ export default function TicketScanPage() {
 
   if (gate !== "ok") {
     return (
-      <div className={shell}>
+      <div className={shell} style={softStyle}>
         <main className="mx-auto max-w-md px-5 py-16 text-center">
           <h1 className="text-2xl font-bold">สแกนรับตั๋ว</h1>
           {gate === "loading" ? (
@@ -1494,27 +1461,20 @@ export default function TicketScanPage() {
   const meta = result ? META[result.result] : null;
   const isPaperBooth = booth?.kind === "paper";
   const teamIdx = booth && !isPaperBooth ? teamIndexOf(booth.id, boothIds) : -1; // คันของซุ้มนี้ในหน้า game
+  const celebrate =
+    teamIdx >= 0 ? (
+      <BoothMascot idx={teamIdx} scale={2.2} />
+    ) : (
+      <div
+        aria-hidden="true"
+        className="mb-6 flex h-28 w-28 items-center justify-center rounded-full bg-white text-7xl font-extrabold leading-none text-green-600 shadow-lg md:h-32 md:w-32 md:text-8xl"
+      >
+        ✓
+      </div>
+    );
   const resultSub = result
     ? (result.msg ?? (result.result === "ok" && isPaperBooth ? "ให้ตั๋วกระดาษได้" : META[result.result].sub))
     : "";
-
-  // ล็อกแบบซอฟต์: เครื่องหมุนเป็นแนวนอน → หมุนทั้งหน้ากลับให้ยังเป็นแนวตั้ง
-  // มุม 90 = เครื่องหมุนทวนเข็ม → หมุนเนื้อหา -90°, มุมอื่น (-90/270) = หมุนตามเข็ม → +90°
-  const softActive = rotLocked && rotSoft && vp.w > vp.h;
-  const softStyle: CSSProperties | undefined = softActive
-    ? {
-        position: "fixed",
-        top: 0,
-        left: 0,
-        width: vp.h,
-        height: vp.w,
-        minHeight: 0,
-        overflowY: "auto",
-        overflowX: "hidden",
-        transformOrigin: "top left",
-        transform: vp.a === 90 ? "rotate(-90deg) translateX(-100%)" : "rotate(90deg) translateY(-100%)",
-      }
-    : undefined;
 
   return (
     <div className={shell} style={softStyle}>
@@ -1565,17 +1525,6 @@ export default function TicketScanPage() {
                   role="menu"
                   className="absolute right-0 top-full z-30 mt-2 flex w-48 flex-col gap-2 rounded-2xl border border-white/15 bg-[#1f1f1f] p-2 shadow-xl"
                 >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={toggleRotLock}
-                    aria-pressed={rotLocked}
-                    className={`min-h-11 rounded-full px-4 py-2.5 text-sm font-bold ${
-                      rotLocked ? "bg-white text-black" : "border border-white/40 text-white"
-                    }`}
-                  >
-                    {rotLocked ? "ปลดล็อกหมุนจอ" : "ล็อกหมุนจอ"}
-                  </button>
                   <button
                     type="button"
                     role="menuitem"
@@ -1649,8 +1598,6 @@ export default function TicketScanPage() {
             ✓ {cashMsg}
           </p>
         )}
-
-        {teamIdx >= 0 && <BoothMascot idx={teamIdx} />}
 
         {!isPaperBooth && (
           <button
@@ -1906,14 +1853,7 @@ export default function TicketScanPage() {
           aria-live="assertive"
           className={`fixed inset-0 z-50 flex flex-col items-center justify-center px-6 text-center text-white ${meta.bg}`}
         >
-          {result.result === "ok" && (
-            <div
-              aria-hidden="true"
-              className="mb-6 flex h-28 w-28 items-center justify-center rounded-full bg-white text-7xl font-extrabold leading-none text-green-600 shadow-lg md:h-32 md:w-32 md:text-8xl"
-            >
-              ✓
-            </div>
-          )}
+          {result.result === "ok" && celebrate}
           <p className="text-5xl font-extrabold md:text-6xl">{meta.title}</p>
           <p className="mt-2 text-lg font-semibold">{resultSub}</p>
           {result.result === "ok" && (result.price ?? 0) > 0 && (
@@ -1956,6 +1896,27 @@ export default function TicketScanPage() {
               {undoBusy ? "กำลังคืนตั๋ว..." : "คืนตั๋ว"}
             </button>
           )}
+        </div>
+      )}
+
+      {cashDone && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-live="assertive"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-green-600 px-6 text-center text-white"
+        >
+          {celebrate}
+          <p className="text-5xl font-extrabold md:text-6xl">รับเงินสดแล้ว</p>
+          <p className="mt-2 text-2xl font-extrabold">{baht(cashDone.amount)}</p>
+          <button
+            type="button"
+            onClick={dismissCash}
+            autoFocus
+            className="mt-8 min-h-14 w-full max-w-xs rounded-full bg-white px-8 py-3 text-lg font-bold text-black"
+          >
+            ยืนยัน
+          </button>
         </div>
       )}
     </div>
