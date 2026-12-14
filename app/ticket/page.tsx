@@ -20,6 +20,8 @@ type ScanResult = {
 };
 // result "cash" = รายการเงินสดที่รับหน้างาน (code = CASH-XXXXXXXX, price = จำนวนเงิน)
 type HistoryRow = { code: string; result: ResultKind | "cash"; name?: string; at: string; price?: number; undone?: boolean };
+type HistFilter = "all" | "barcode" | "cash";
+type Totals = { okCount: number; okAmount: number; cashCount: number; cashAmount: number };
 
 type BarcodeDetectorLike = { detect: (src: CanvasImageSource) => Promise<{ rawValue: string }[]> };
 type BarcodeDetectorCtor = {
@@ -35,6 +37,9 @@ const SCAN_INTERVAL_MS = 90; // ความถี่อ่านบาร์โ
 const CODE_RE = /^PD-B[TP]-[A-Z0-9]{4,16}$/; // รูปแบบรหัสตั๋ว (ใช้กรองเฉพาะการสแกนด้วยกล้อง)
 const CASH_QUICK = [50, 100, 150, 200, 250, 300]; // ปุ่มจำนวนเงินสดด่วน
 const CASH_MAX = 100000; // เงินสดสูงสุดต่อรายการ (ตรงกับฝั่งเซิร์ฟเวอร์)
+const HIST_PAGE = 30; // จำนวนรายการประวัติต่อหน้า
+const HIST_REFRESH_MS = 30000; // รีเฟรชประวัติอัตโนมัติ (เห็นรายการจากเครื่องอื่นของซุ้มเดียวกัน)
+const STALL_CHECK_MS = 2500; // เช็กว่าภาพกล้องค้างหรือไม่
 
 const META: Record<ResultKind, { title: string; sub: string; bg: string }> = {
   ok: { title: "ผ่าน", sub: "ตัดตั๋วแล้ว", bg: "bg-green-600" },
@@ -43,6 +48,12 @@ const META: Record<ResultKind, { title: string; sub: string; bg: string }> = {
   invalid: { title: "ไม่พบตั๋ว", sub: "รหัสไม่ถูกต้อง", bg: "bg-red-600" },
 };
 
+const FILTERS: { key: HistFilter; label: string }[] = [
+  { key: "all", label: "ทั้งหมด" },
+  { key: "barcode", label: "บาร์โค้ด" },
+  { key: "cash", label: "เงินสด" },
+];
+
 const baht = (n: number) => `฿${n.toLocaleString("th-TH")}`;
 
 const fmt = (iso?: string) =>
@@ -50,10 +61,15 @@ const fmt = (iso?: string) =>
     ? new Date(iso).toLocaleString("th-TH", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })
     : "-";
 
+// ใช้ AudioContext ตัวเดียวทั้งหน้า (สร้างใหม่ทุกครั้งแล้วไม่ปิด ทำให้เบราว์เซอร์มือถือค้าง/เสียงหลุด)
+let sharedCtx: AudioContext | null = null;
+
 function tone(ok: boolean) {
   try {
     const C = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new C();
+    if (!sharedCtx || sharedCtx.state === "closed") sharedCtx = new C();
+    const ctx = sharedCtx;
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.connect(gain);
@@ -87,12 +103,18 @@ export default function TicketScanPage() {
   const [undoErr, setUndoErr] = useState(""); // ข้อผิดพลาดตอนคืนตั๋ว (แสดงในหน้าผล)
   const [note, setNote] = useState("");
   const [camOn, setCamOn] = useState(true); // ปุ่มเปิด/ปิดกล้อง
-  const [camKey, setCamKey] = useState(0); // เพิ่มค่าเพื่อรีสตาร์ทกล้อง (กล้องหลุด/กลับมาจากพื้นหลัง)
+  const [camKey, setCamKey] = useState(0); // เพิ่มค่าเพื่อรีสตาร์ทกล้อง (กล้องหลุด/ค้าง/กลับมาจากพื้นหลัง)
   const [camErr, setCamErr] = useState("");
   const [zoomCap, setZoomCap] = useState<{ min: number; max: number; step: number } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [manual, setManual] = useState("");
+
+  // ประวัติ + ยอดรวม (เก็บที่เซิร์ฟเวอร์ตามซุ้ม ทุกเครื่องเห็นเหมือนกัน)
   const [history, setHistory] = useState<HistoryRow[]>([]);
+  const [histFilter, setHistFilter] = useState<HistFilter>("all");
+  const [histHasMore, setHistHasMore] = useState(false);
+  const [histLoading, setHistLoading] = useState(false);
+  const [histErr, setHistErr] = useState("");
   const [okCount, setOkCount] = useState(0);
   const [okAmount, setOkAmount] = useState(0);
 
@@ -114,7 +136,12 @@ export default function TicketScanPage() {
   const lastRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
   const pendRef = useRef<{ code: string; count: number; at: number }>({ code: "", count: 0, at: 0 });
   const scanRef = useRef<(raw: string) => void>(() => {});
+  const histReq = useRef(0);
+  const filterRef = useRef<HistFilter>("all");
+  const historyRef = useRef<HistoryRow[]>([]);
   cashOpenRef.current = cashOpen;
+  filterRef.current = histFilter;
+  historyRef.current = history;
 
   // เช็กว่าล็อกอินซุ้มอยู่แล้วหรือยัง (cookie 12 ชั่วโมง)
   useEffect(() => {
@@ -132,13 +159,69 @@ export default function TicketScanPage() {
     setResult(r);
   }, []);
 
-  // กดยืนยัน/สแกนต่อ: ปิดหน้าผล แล้วยิงตั๋วใบต่อไปได้
+  // โหลดประวัติของซุ้มจากเซิร์ฟเวอร์ (more = โหลดหน้าถัดไปต่อท้าย)
+  const loadHistory = useCallback(async (more = false) => {
+    const id = ++histReq.current;
+    setHistLoading(true);
+    setHistErr("");
+    try {
+      const qs = new URLSearchParams({ filter: filterRef.current, limit: String(HIST_PAGE) });
+      if (more) {
+        const last = historyRef.current[historyRef.current.length - 1];
+        if (last) qs.set("before", last.at);
+      }
+      const res = await fetch(`/api/ticket/history?${qs.toString()}`, { cache: "no-store" });
+      if (res.status === 401) {
+        setGate("locked");
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        rows?: HistoryRow[];
+        hasMore?: boolean;
+        totals?: Totals;
+        error?: string;
+      };
+      if (id !== histReq.current) return; // มีคำขอใหม่กว่าแล้ว ทิ้งผลเก่า
+      if (!res.ok || !data.rows) {
+        setHistErr(data.error ?? "โหลดประวัติไม่สำเร็จ");
+        return;
+      }
+      const rows = data.rows;
+      setHistory((h) => (more ? [...h, ...rows] : rows));
+      setHistHasMore(Boolean(data.hasMore));
+      if (data.totals) {
+        setOkCount(data.totals.okCount);
+        setOkAmount(data.totals.okAmount);
+        setCashCount(data.totals.cashCount);
+        setCashAmount(data.totals.cashAmount);
+      }
+    } catch {
+      if (id === histReq.current) setHistErr("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ โหลดประวัติไม่สำเร็จ");
+    } finally {
+      if (id === histReq.current) setHistLoading(false);
+    }
+  }, []);
+
+  // ให้กล้องกลับมาทำงานต่อทันที (ภาพค้าง/วิดีโอถูกหยุด/สตรีมหลุด → เปิดกล้องใหม่)
+  const resumeCam = useCallback(() => {
+    const v = videoRef.current;
+    const t = trackRef.current;
+    if (!v) return;
+    if (!t || t.readyState !== "live") {
+      setCamKey((k) => k + 1);
+      return;
+    }
+    if (v.paused) v.play().catch(() => setCamKey((k) => k + 1));
+  }, []);
+
+  // กดยืนยัน/สแกนต่อ: ปิดหน้าผล แล้วยิงตั๋วใบต่อไปได้ทันที
   const dismiss = useCallback(() => {
     lastRef.current.at = Date.now(); // เริ่มนับ cooldown ใหม่จากตอนปิด
     pendRef.current = { code: "", count: 0, at: 0 };
     setUndoErr("");
     showResult(null);
-  }, [showResult]);
+    resumeCam();
+  }, [showResult, resumeCam]);
 
   const submit = useCallback(
     async (raw: string) => {
@@ -181,13 +264,7 @@ export default function TicketScanPage() {
         setUndoErr("");
         showResult(r);
         tone(r.result === "ok");
-        if (r.result === "ok") {
-          setOkCount((n) => n + 1);
-          setOkAmount((a) => a + (r.price ?? 0));
-        }
-        setHistory((h) =>
-          [{ code: r.code, result: r.result, name: r.name, at: new Date().toISOString(), price: r.price }, ...h].slice(0, 8),
-        );
+        loadHistory(); // ประวัติ + ยอดรวมจากเซิร์ฟเวอร์
       } catch {
         lastRef.current = { code: "", at: 0 };
         setNote("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง");
@@ -196,7 +273,7 @@ export default function TicketScanPage() {
         setBusy(false);
       }
     },
-    [showResult],
+    [showResult, loadHistory],
   );
   scanRef.current = submit;
 
@@ -229,28 +306,14 @@ export default function TicketScanPage() {
         fail(data.msg ?? data.error ?? (isCash ? "คืนเงินสดไม่สำเร็จ ลองใหม่อีกครั้ง" : "คืนตั๋วไม่สำเร็จ ลองใหม่อีกครั้ง"));
         return;
       }
-      const price = typeof data.price === "number" ? data.price : 0;
-      if (isCash) {
-        setCashCount((n) => Math.max(0, n - 1));
-        setCashAmount((a) => Math.max(0, a - price));
-      } else {
-        setOkCount((n) => Math.max(0, n - 1));
-        setOkAmount((a) => Math.max(0, a - price));
-      }
-      setHistory((h) => {
-        let done = false;
-        return h.map((row) => {
-          if (!done && row.code === code && (row.result === "ok" || row.result === "cash") && !row.undone) {
-            done = true;
-            return { ...row, undone: true };
-          }
-          return row;
-        });
-      });
+      loadHistory(); // ประวัติ + ยอดรวมจากเซิร์ฟเวอร์
       // ให้ยิงใบนี้ซ้ำได้ทันที
       lastRef.current = { code: "", at: 0 };
       pendRef.current = { code: "", count: 0, at: 0 };
-      if (resultRef.current?.code === code) showResult(null);
+      if (resultRef.current?.code === code) {
+        showResult(null);
+        resumeCam();
+      }
       try {
         navigator.vibrate?.(60);
       } catch {
@@ -277,6 +340,7 @@ export default function TicketScanPage() {
     setCashErr("");
     lastRef.current.at = Date.now(); // กล้องไม่อ่านซ้ำทันทีหลังปิดแผง
     pendRef.current = { code: "", count: 0, at: 0 };
+    resumeCam();
   }
 
   const cashVal = Number(cashInput);
@@ -304,11 +368,7 @@ export default function TicketScanPage() {
         return;
       }
       const amount = typeof data.amount === "number" ? data.amount : cashVal;
-      setCashCount((n) => n + 1);
-      setCashAmount((a) => a + amount);
-      setHistory((h) =>
-        [{ code: data.code as string, result: "cash" as const, at: data.at ?? new Date().toISOString(), price: amount }, ...h].slice(0, 8),
-      );
+      loadHistory(); // ประวัติ + ยอดรวมจากเซิร์ฟเวอร์
       tone(true);
       setCashOpen(false);
       setCashInput("");
@@ -317,6 +377,7 @@ export default function TicketScanPage() {
       setCashMsg(`บันทึกเงินสด ${baht(amount)} แล้ว`);
       if (cashTimer.current) clearTimeout(cashTimer.current);
       cashTimer.current = setTimeout(() => setCashMsg(""), 4000);
+      resumeCam();
     } catch {
       setCashErr("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง");
     } finally {
@@ -462,6 +523,35 @@ export default function TicketScanPage() {
     };
   }, [gate, camOn, camKey, onCamRead]);
 
+  // กันภาพกล้องค้าง: ถ้าเวลาวิดีโอไม่เดินติดกัน 2 รอบ (ทั้งที่มีสตรีมอยู่) ให้เปิดกล้องใหม่เอง
+  useEffect(() => {
+    if (gate !== "ok" || !camOn) return;
+    let last = -1;
+    let stuck = 0;
+    const id = setInterval(() => {
+      const v = videoRef.current;
+      if (!v || !v.srcObject || document.hidden) {
+        last = -1;
+        stuck = 0;
+        return;
+      }
+      if (v.paused) v.play().catch(() => {});
+      if (v.currentTime === last) {
+        stuck += 1;
+        if (stuck >= 2) {
+          stuck = 0;
+          last = -1;
+          setCamKey((k) => k + 1);
+          return;
+        }
+      } else {
+        stuck = 0;
+      }
+      last = v.currentTime;
+    }, STALL_CHECK_MS);
+    return () => clearInterval(id);
+  }, [gate, camOn]);
+
   // กันหน้าจอดับระหว่างสแกน + เปิดกล้องใหม่ถ้ากลับมาจากพื้นหลังแล้วกล้องหลุด
   useEffect(() => {
     if (gate !== "ok" || !camOn) return;
@@ -492,6 +582,28 @@ export default function TicketScanPage() {
       lock?.release().catch(() => {});
     };
   }, [gate, camOn]);
+
+  // โหลดประวัติเมื่อเข้าสู่ระบบ / เปลี่ยนตัวกรอง
+  useEffect(() => {
+    if (gate !== "ok") return;
+    loadHistory();
+  }, [gate, histFilter, loadHistory]);
+
+  // รีเฟรชประวัติเป็นระยะ และตอนกลับมาที่หน้านี้ (เห็นรายการจากเครื่องอื่นของซุ้มเดียวกัน)
+  useEffect(() => {
+    if (gate !== "ok") return;
+    const id = setInterval(() => {
+      if (!document.hidden) loadHistory();
+    }, HIST_REFRESH_MS);
+    const onVis = () => {
+      if (document.visibilityState === "visible") loadHistory();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [gate, loadHistory]);
 
   // ซูม
   useEffect(() => {
@@ -529,7 +641,10 @@ export default function TicketScanPage() {
         setCashAmount(0);
         setCashMsg("");
         setHistory([]);
-        setGate("ok");
+        setHistHasMore(false);
+        setHistErr("");
+        setHistFilter("all");
+        setGate("ok"); // ประวัติของซุ้มนี้จะถูกโหลดจากเซิร์ฟเวอร์อัตโนมัติ
       }
     } catch {
       setPwErr("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้");
@@ -539,9 +654,14 @@ export default function TicketScanPage() {
 
   async function lock() {
     await fetch("/api/ticket/login", { method: "DELETE" }).catch(() => {});
+    histReq.current += 1; // ทิ้งคำขอประวัติที่ค้างอยู่
     showResult(null);
     setUndoErr("");
     setHistory([]);
+    setHistHasMore(false);
+    setHistLoading(false);
+    setHistErr("");
+    setHistFilter("all");
     setOkCount(0);
     setOkAmount(0);
     setCashCount(0);
@@ -628,7 +748,7 @@ export default function TicketScanPage() {
             <p className="text-xs font-semibold text-white/60">สแกนรับตั๋ว</p>
             <h1 className="truncate text-2xl font-bold">{booth?.name ?? "สแกนรับตั๋ว"}</h1>
             {isPaperBooth ? (
-              <p className="mt-0.5 text-xs text-white/60">ผ่านแล้วรอบนี้ {okCount} ใบ</p>
+              <p className="mt-0.5 text-xs text-white/60">ผ่านแล้วทั้งหมด {okCount} ใบ</p>
             ) : (
               <div className="mt-0.5 text-xs text-white/60">
                 <p>
@@ -637,7 +757,7 @@ export default function TicketScanPage() {
                 <p>
                   เงินสด {cashCount} ครั้ง · {baht(cashAmount)}
                 </p>
-                <p className="font-bold text-white/90">รวมรอบนี้ {baht(okAmount + cashAmount)}</p>
+                <p className="font-bold text-white/90">รวมทั้งหมด {baht(okAmount + cashAmount)}</p>
               </div>
             )}
           </div>
@@ -721,7 +841,7 @@ export default function TicketScanPage() {
             disabled={busy || undoBusy}
             className="mt-4 min-h-14 w-full rounded-2xl bg-green-600 px-5 py-3 text-base font-bold text-white disabled:opacity-50"
           >
-            รับเงินสด (ไม่ยิงบาร์โค้ด)
+            รับเงินสด
           </button>
         )}
 
@@ -755,17 +875,59 @@ export default function TicketScanPage() {
           </button>
         </form>
 
-        {history.length > 0 && (
-          <section aria-label="ประวัติล่าสุด" className="mt-6">
-            <h2 className="text-sm font-bold text-white/70">ยิงล่าสุด (เครื่องนี้)</h2>
-            <ul className="mt-2 flex flex-col gap-2">
+        <section aria-label="ประวัติ" className="mt-6">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-bold text-white/70">ประวัติของซุ้ม (ทุกเครื่อง)</h2>
+            <button
+              type="button"
+              onClick={() => loadHistory()}
+              disabled={histLoading}
+              className="min-h-9 rounded-full border border-white/30 px-3 py-1 text-xs font-bold disabled:opacity-50"
+            >
+              {histLoading ? "กำลังโหลด..." : "รีเฟรช"}
+            </button>
+          </div>
+
+          {!isPaperBooth && (
+            <div className="mt-3 flex gap-2" role="group" aria-label="กรองประวัติ">
+              {FILTERS.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setHistFilter(f.key)}
+                  aria-pressed={histFilter === f.key}
+                  className={`min-h-10 flex-1 rounded-full px-4 py-2 text-sm font-bold ${
+                    histFilter === f.key ? "bg-white text-black" : "border border-white/30 text-white"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {histErr && (
+            <p role="alert" className="mt-3 text-center text-sm font-medium text-red-500">
+              {histErr}
+            </p>
+          )}
+
+          {history.length === 0 && !histLoading && !histErr && (
+            <p className="mt-4 text-center text-sm text-white/50">ยังไม่มีประวัติ</p>
+          )}
+
+          {history.length > 0 && (
+            <ul className="mt-3 flex flex-col gap-2">
               {history.map((h, i) => (
                 <li key={`${h.code}-${h.at}-${i}`} className="flex items-center justify-between gap-3 rounded-2xl bg-[#1f1f1f] px-4 py-3">
                   <div className="min-w-0">
                     <p className="truncate font-mono text-xs font-bold">{h.code}</p>
                     <p className="truncate text-xs text-white/50">
-                      {h.result === "cash" ? `เงินสด ${baht(h.price ?? 0)}` : (h.name ?? "-")}
+                      {h.result === "cash"
+                        ? `เงินสด ${baht(h.price ?? 0)}`
+                        : `${h.name ?? "-"}${h.result === "ok" && (h.price ?? 0) > 0 ? ` · ${baht(h.price ?? 0)}` : ""}`}
                     </p>
+                    <p className="truncate text-xs text-white/40">{fmt(h.at)}</p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     {(h.result === "ok" || h.result === "cash") && !h.undone && (
@@ -798,8 +960,19 @@ export default function TicketScanPage() {
                 </li>
               ))}
             </ul>
-          </section>
-        )}
+          )}
+
+          {histHasMore && (
+            <button
+              type="button"
+              onClick={() => loadHistory(true)}
+              disabled={histLoading}
+              className="mt-3 min-h-11 w-full rounded-full border border-white/30 px-5 py-2.5 text-sm font-bold disabled:opacity-50"
+            >
+              {histLoading ? "กำลังโหลด..." : "โหลดเพิ่ม"}
+            </button>
+          )}
+        </section>
       </main>
 
       {cashOpen && (
