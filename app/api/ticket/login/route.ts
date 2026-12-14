@@ -10,14 +10,19 @@ import {
   recordFail,
   verifyBoothLogin,
 } from "@/lib/auth";
+import { BOOTHS } from "@/lib/booths";
 
 // บัญชีซุ้ม / จุดรับตั๋วกระดาษ เข้าหน้า /ticket ด้วย username + รหัสผ่านของตัวเอง (ตั้งใน .env.local ดู lib/booths.ts)
-// GET    → { unlocked, booth }
+// GET    → { unlocked, booth, boothIds }
 // POST   → body = { username, password } ถูกต้องจะตั้ง cookie ปลดล็อก 12 ชั่วโมง
 // DELETE → ล็อกกลับ
+// boothIds = id ซุ้มที่ร่วมแข่ง (ไม่รวมจุดตั๋วกระดาษ) หน้า /ticket ใช้คำนวณว่าซุ้มนี้อยู่ทีม/คันไหนในหน้า game
+
+const playBoothIds = () => BOOTHS.filter((b) => b.kind !== "paper").map((b) => b.id);
 
 export async function GET() {
-  return NextResponse.json(await getBoothState(), { headers: { "Cache-Control": "no-store" } });
+  const state = await getBoothState();
+  return NextResponse.json({ ...state, boothIds: state.unlocked ? playBoothIds() : [] }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(req: Request) {
@@ -40,7 +45,7 @@ export async function POST(req: Request) {
 
   clearFails(key);
   await createBoothUnlock(booth.id);
-  return NextResponse.json({ ok: true, booth: boothInfo(booth) });
+  return NextResponse.json({ ok: true, booth: boothInfo(booth), boothIds: playBoothIds() });
 }
 
 export async function DELETE() {
