@@ -43,6 +43,7 @@ const STALL_CHECK_MS = 2500; // เช็กว่าภาพกล้องค
 const PHONE_MAX_SIDE = 768; // จอด้านสั้นเล็กกว่านี้ + จอสัมผัส = มือถือ
 const WIDE_MIN = 1024; // จอกว้างเท่านี้ขึ้นไป = เลย์เอาต์ 2 คอลัมน์ (คอมพิวเตอร์)
 const LAND_MIN = 560; // มือถือ/จอที่หันแนวนอนและกว้างเท่านี้ขึ้นไป = เลย์เอาต์ 2 คอลัมน์เหมือนคอมพิวเตอร์
+const COINS_SRC = "/sound/coins.mp3"; // เสียงตอนยิงผ่าน / รับเงินสดสำเร็จ
 
 const META: Record<ResultKind, { title: string; sub: string; bg: string }> = {
   ok: { title: "ผ่าน", sub: "ตัดตั๋วแล้ว", bg: "bg-green-600" },
@@ -79,6 +80,21 @@ function pageList(cur: number, total: number): (number | "…")[] {
 
 // ใช้ AudioContext ตัวเดียวทั้งหน้า (สร้างใหม่ทุกครั้งแล้วไม่ปิด ทำให้เบราว์เซอร์มือถือค้าง/เสียงหลุด)
 let sharedCtx: AudioContext | null = null;
+// ใช้ Audio element ตัวเดียวสำหรับเสียงเหรียญ (โหลดครั้งเดียว เล่นซ้ำได้เร็ว)
+let coinsAudio: HTMLAudioElement | null = null;
+
+function playCoins() {
+  try {
+    if (!coinsAudio) {
+      coinsAudio = new Audio(COINS_SRC);
+      coinsAudio.preload = "auto";
+    }
+    coinsAudio.currentTime = 0;
+    coinsAudio.play().catch(() => {});
+  } catch {
+    /* เล่นเสียงไม่ได้ ข้ามได้ */
+  }
+}
 
 function tone(ok: boolean) {
   try {
@@ -98,6 +114,7 @@ function tone(ok: boolean) {
   } catch {
     /* เบราว์เซอร์ไม่อนุญาตเสียง ข้ามได้ */
   }
+  if (ok) playCoins();
   try {
     navigator.vibrate?.(ok ? 80 : [200, 100, 200]);
   } catch {
