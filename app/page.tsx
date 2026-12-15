@@ -44,8 +44,8 @@ const TICKET_IMG_ASPECT = "aspect-[715/349]";
    เขียว #14402c · ไลม์ #d9f27a · เหลือง #ffcf5c · พื้นหลัง #f1f7e9 · กล่องเขียวอ่อน #e3ecd6 · midnight blue #0f1b4d · แดงเลือดหมู #6b1d24 */
 
 type TicketId = "booth" | "lucky";
-// รายการที่ใส่ตะกร้าได้: ตั๋วปกติ + แพ็ค Lucky Draw Pre-order ("luckypack")
-type CartId = TicketId | "luckypack";
+// รายการที่ใส่ตะกร้าได้: ตั๋วปกติ + แพ็ค Lucky Draw Pre-order ("luckypack") + ตั๋วเข้าซุ้มใบเดี่ยว 50 บาท ("boothsingle")
+type CartId = TicketId | "luckypack" | "boothsingle";
 
 type TicketDef = {
   id: CartId;
@@ -147,8 +147,35 @@ const PACK_DEF: TicketDef = {
   shimmer: "pd-shimmer-orange",
 };
 
-// ทุกรายการที่ซื้อได้ (ตั๋วปกติ + แพ็ค Pre-order)
-const ALL_DEFS: TicketDef[] = [...TICKETS, PACK_DEF];
+/* ---------- ตั๋วเข้าซุ้มใบเดี่ยว (ซื้อเพิ่ม) ----------
+   ใบละ 50 บาท ซื้อได้ไม่จำกัด (ครั้งละไม่เกิน MAX_QTY ใบ) ออกเป็นตั๋วเล่นซุ้ม (มีมูลค่า ฿50) ไม่มีตั๋วรับตั๋วกระดาษแถม
+   เปิดให้ซื้อเฉพาะบัญชีที่ซื้อตั๋วเข้าซุ้มแพ็ค 100 บาทแล้ว (ownsBooth) และเมื่อซื้อแพ็ค 100 แล้ว
+   การ์ดนี้จะมาแทนการ์ดตั๋วเข้าซุ้มแพ็ค 100 ทั้งในหน้าหลักและหน้าซื้อตั๋ว (ดู shownTickets)
+   ถ้าจะเปลี่ยนราคา ให้แก้ให้ตรงกับ BOOTH_SINGLE_PRICE ใน lib/tickets.ts (ฝั่งเซิร์ฟเวอร์คิดเงินจากตัวนั้น) */
+const BOOTH_SINGLE_PRICE = 50;
+
+const BOOTH_SINGLE_DEF: TicketDef = {
+  id: "boothsingle",
+  title: "ตั๋วเข้าซุ้ม",
+  sub: "BOOTH PLAY TICKET",
+  unit: "ใบ",
+  homeNote: "ซื้อตั๋วเล่นซุ้มเพิ่ม ใบละ ฿50",
+  homeImage: "/img/p1.png",
+  blurb: "1 ใบ = ตั๋วเล่นซุ้ม ฿50 ซื้อได้ไม่จำกัด สำหรับผู้ที่ซื้อตั๋วเข้าซุ้มแพ็ค 100 บาทแล้ว",
+  price: BOOTH_SINGLE_PRICE,
+  layout: "banner",
+  groupNote: "ตั๋วเล่นซุ้มซื้อเพิ่ม",
+  showLabel: "แสดงตั๋วเข้าซุ้ม",
+  card: "bg-[#0f1b4d]",
+  fg: "text-white",
+  dash: "border-white/30",
+  button: "bg-[#e50914] text-white",
+  soft: "bg-[#eef9c8]",
+  shimmer: "pd-shimmer-blue",
+};
+
+// ทุกรายการที่ซื้อได้ (ตั๋วปกติ + แพ็ค Pre-order + ตั๋วเข้าซุ้มใบเดี่ยว)
+const ALL_DEFS: TicketDef[] = [...TICKETS, PACK_DEF, BOOTH_SINGLE_DEF];
 
 // ราคาปกติถ้าซื้อ Lucky Draw แยกใบ (ไว้เทียบกับราคาแพ็ค)
 const PACK_NORMAL_PRICE = (TICKETS.find((t) => t.id === "lucky")?.price ?? 50) * PACK_SIZE;
@@ -168,6 +195,7 @@ type Order = {
   wonAt?: string;
   part?: "booth" | "paper"; // ตั๋วเข้าซุ้ม: booth = ตั๋วเล่นซุ้ม (฿50) / paper = ตั๋วรับตั๋วกระดาษ (ไม่มีมูลค่า)
   pack?: boolean; // ตั๋ว Lucky Draw ใบนี้มาจากแพ็ค Pre-order
+  single?: boolean; // ตั๋วเล่นซุ้มใบนี้มาจากการซื้อเพิ่มแบบใบเดี่ยว
 };
 
 type Cart = Partial<Record<CartId, number>>;
@@ -190,7 +218,7 @@ type Payment = {
 // ผลจาก GET /api/payments/[id]
 type PayPoll = Payment & { orders?: Order[] };
 
-const MAX_QTY = 20; // จำนวนสูงสุดต่อตั๋ว 1 ประเภท ต่อการซื้อ 1 ครั้ง (กันกดพลาด)
+const MAX_QTY = 20; // จำนวนสูงสุดต่อตั๋ว 1 ประเภท ต่อการซื้อ 1 ครั้ง (กันกดพลาด) ใช้กับ Lucky Draw และตั๋วเข้าซุ้มใบเดี่ยวด้วย
 // จำนวนสูงสุดต่อประเภท: ตั๋วเข้าซุ้มซื้อได้ 1 ชุดต่อบัญชี (ต้องตรงกับ MAX_QTY_BY_TICKET ใน lib/tickets.ts)
 const MAX_BOOTH_SETS = 1;
 const CART_KEY = "payday-cart-v1";
@@ -323,7 +351,7 @@ const IconCamera = ({ className }: IconProps) => (
 );
 
 const iconOf = (id: CartId, className?: string) =>
-  id === "booth" ? <IconTicket className={className} /> : <IconGift className={className} />;
+  id === "booth" || id === "boothsingle" ? <IconTicket className={className} /> : <IconGift className={className} />;
 
 /* ---------- นับถอยหลังปิดรับแพ็ค Pre-order ----------
    แยกเป็นคอมโพเนนต์เล็กที่มีตัวนับเวลาของตัวเอง เพื่อไม่ให้ทั้งหน้า render ซ้ำทุกวินาที
@@ -1288,6 +1316,8 @@ export default function Home() {
     }
     const packN = Math.floor(Number(c.luckypack));
     if (packN > 0) clean.luckypack = Math.min(MAX_PACKS, packN);
+    const singleN = Math.floor(Number(c.boothsingle));
+    if (singleN > 0) clean.boothsingle = Math.min(MAX_QTY, singleN);
     setCart(clean);
 
     // เช็คว่า login ค้างอยู่ไหม (cookie) แล้วดึงตั๋วจาก MongoDB
@@ -1425,19 +1455,25 @@ export default function Home() {
 
   const defOf = (id: CartId) => ALL_DEFS.find((t) => t.id === id)!;
 
-  // บัญชีนี้มีตั๋วเข้าซุ้มแล้ว (อนุมัติแล้ว) = ซื้อซ้ำไม่ได้ (1 ชุดต่อบัญชี)
+  // บัญชีนี้มีตั๋วเข้าซุ้มแล้ว (อนุมัติแล้ว) = ซื้อแพ็ค 100 ซ้ำไม่ได้ (1 ชุดต่อบัญชี) และเปิดให้ซื้อตั๋วเข้าซุ้มใบเดี่ยว 50 บาทเพิ่มได้
   const ownsBooth = orders.some((o) => o.ticket === "booth");
-  // จำนวนสูงสุดต่อประเภท (ตั๋วเข้าซุ้ม: 1 ชุดต่อบัญชี / แพ็ค Pre-order: ปิดขายแล้ว = 0) ต้องตรงกับ MAX_QTY_BY_ITEM ใน lib/tickets.ts
+  // ตั๋วที่แสดงในหน้าหลัก/หน้าซื้อตั๋ว: ซื้อแพ็ค 100 แล้ว = การ์ดตั๋วเข้าซุ้มใบละ 50 มาแทนการ์ดแพ็ค 100
+  const shownTickets: TicketDef[] = TICKETS.map((t) => (t.id === "booth" && ownsBooth ? BOOTH_SINGLE_DEF : t));
+  // จำนวนสูงสุดต่อประเภท (ตั๋วเข้าซุ้ม: 1 ชุดต่อบัญชี / ตั๋วเข้าซุ้มใบเดี่ยว: ไม่จำกัด แต่ต้องซื้อแพ็ค 100 แล้ว / แพ็ค Pre-order: ปิดขายแล้ว = 0) ต้องตรงกับ MAX_QTY_BY_ITEM ใน lib/tickets.ts
   const maxOf = (id: CartId) =>
     id === "booth"
       ? ownsBooth
         ? 0
         : MAX_BOOTH_SETS
-      : id === "luckypack"
-        ? packOpen
-          ? MAX_PACKS
+      : id === "boothsingle"
+        ? ownsBooth
+          ? MAX_QTY
           : 0
-        : MAX_QTY;
+        : id === "luckypack"
+          ? packOpen
+            ? MAX_PACKS
+            : 0
+          : MAX_QTY;
 
   const cartLines = ALL_DEFS.flatMap((t) => {
     const q = Math.min(cart[t.id] ?? 0, maxOf(t.id));
@@ -1899,11 +1935,14 @@ export default function Home() {
   // รายการโอนเงินที่ต้องแสดงในแท็บปัจจุบัน ("status" หรือ "rejected")
   const payList = tab === "rejected" ? pendingRejected : pendingActive;
 
-  // สรุปจำนวนตั๋วที่ได้รับ (หน้า "ได้รับตั๋วแล้ว"): ตั๋วเข้าซุ้มนับเป็นชุด (1 ชุด = 1 ใบรับตั๋วกระดาษ) / Lucky Draw นับเป็นใบ
+  // สรุปจำนวนตั๋วที่ได้รับ (หน้า "ได้รับตั๋วแล้ว"): ตั๋วเข้าซุ้มนับเป็นชุด (1 ชุด = 1 ใบรับตั๋วกระดาษ) / ตั๋วซุ้มใบเดี่ยวและ Lucky Draw นับเป็นใบ
   const boughtText = justBought
     ? [
         justBought.filter((o) => o.ticket === "booth" && o.part === "paper").length > 0
           ? `${justBought.filter((o) => o.ticket === "booth" && o.part === "paper").length} ชุด`
+          : "",
+        justBought.filter((o) => o.ticket === "booth" && o.single).length > 0
+          ? `ตั๋วซุ้ม ${justBought.filter((o) => o.ticket === "booth" && o.single).length} ใบ`
           : "",
         justBought.filter((o) => o.ticket === "lucky").length > 0
           ? `${justBought.filter((o) => o.ticket === "lucky").length} ใบ`
@@ -2124,60 +2163,51 @@ export default function Home() {
             <section aria-label="เลือกประเภทตั๋ว" className="mt-8 md:mt-12">
               <h2 className="text-xl font-bold md:text-2xl">วันนี้อยากสนุกแบบไหน?</h2>
               <p className="mt-1 text-sm text-white/60 md:text-base">เลือกตั๋วที่ใช่ แล้วไปสนุกกันเลย</p>
+              {/* ซื้อแพ็ค 100 แล้ว: การ์ดตั๋วเข้าซุ้มใบละ 50 มาแทนการ์ดแพ็ค 100 */}
               <div className="mt-4 grid grid-cols-2 gap-3 md:mt-6 md:gap-6">
-                {TICKETS.map((t) => {
-                  // ตั๋วเข้าซุ้มที่ซื้อแล้ว (อนุมัติแล้ว): ตั๋วเป็นขาวดำ + ตราประทับ "ซื้อแล้ว"
-                  const bought = t.id === "booth" && ownsBooth;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={pick}
-                      aria-label={
-                        bought
-                          ? `${t.title} ซื้อแล้ว`
-                          : `${t.title} ${baht(t.price)} ต่อ${t.unit}`
-                      }
-                      className="pd-rise block text-left transition duration-300 active:scale-[0.97] md:hover:scale-[1.03]"
-                    >
-                      <div className="relative">
-                        <Perforated
-                          className={bought ? "pd-scanned" : ""}
-                          bg={t.shimmer}
-                          text={t.fg}
-                          dash={t.dash}
-                          top={
-                            t.homeImage ? (
-                              <TicketImage src={t.homeImage} alt={`${t.title} ${baht(t.price)} ต่อ${t.unit}`} />
-                            ) : (
-                              <div className="px-4 pb-3 pt-4 md:px-6 md:pb-4 md:pt-6">
-                                {iconOf(t.id, "h-6 w-6 md:h-8 md:w-8")}
-                                <p className="mt-2 text-lg font-bold leading-tight md:text-2xl">{t.title}</p>
-                                <p className="mt-1 text-xs md:text-sm">{t.homeNote}</p>
-                              </div>
-                            )
-                          }
-                          bottom={
-                            <div className="flex w-full items-end justify-between px-4 pb-4 pt-3 md:px-6 md:pb-6 md:pt-4">
-                              <p className="text-xl font-extrabold md:text-4xl">
-                                {baht(t.price)}
-                                <span className="text-xs font-medium"> / {t.unit}</span>
-                              </p>
-                              <span
-                                className={`hidden h-9 w-9 items-center justify-center rounded-full md:flex md:h-11 md:w-11 ${
-                                  t.homeImage ? "bg-white text-black" : "bg-[#e50914] text-white"
-                                }`}
-                              >
-                                <IconArrow className="h-5 w-5" />
-                              </span>
+                {shownTickets.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={pick}
+                    aria-label={`${t.title} ${baht(t.price)} ต่อ${t.unit}`}
+                    className="pd-rise block text-left transition duration-300 active:scale-[0.97] md:hover:scale-[1.03]"
+                  >
+                    <div className="relative">
+                      <Perforated
+                        bg={t.shimmer}
+                        text={t.fg}
+                        dash={t.dash}
+                        top={
+                          t.homeImage ? (
+                            <TicketImage src={t.homeImage} alt={`${t.title} ${baht(t.price)} ต่อ${t.unit}`} />
+                          ) : (
+                            <div className="px-4 pb-3 pt-4 md:px-6 md:pb-4 md:pt-6">
+                              {iconOf(t.id, "h-6 w-6 md:h-8 md:w-8")}
+                              <p className="mt-2 text-lg font-bold leading-tight md:text-2xl">{t.title}</p>
+                              <p className="mt-1 text-xs md:text-sm">{t.homeNote}</p>
                             </div>
-                          }
-                        />
-                        {bought && <BoughtStamp compact />}
-                      </div>
-                    </button>
-                  );
-                })}
+                          )
+                        }
+                        bottom={
+                          <div className="flex w-full items-end justify-between px-4 pb-4 pt-3 md:px-6 md:pb-6 md:pt-4">
+                            <p className="text-xl font-extrabold md:text-4xl">
+                              {baht(t.price)}
+                              <span className="text-xs font-medium"> / {t.unit}</span>
+                            </p>
+                            <span
+                              className={`hidden h-9 w-9 items-center justify-center rounded-full md:flex md:h-11 md:w-11 ${
+                                t.homeImage ? "bg-white text-black" : "bg-[#e50914] text-white"
+                              }`}
+                            >
+                              <IconArrow className="h-5 w-5" />
+                            </span>
+                          </div>
+                        }
+                      />
+                    </div>
+                  </button>
+                ))}
               </div>
 
               {/* แพ็ค Lucky Draw Pre-order: 200 บาท ได้ 7 ใบ (ซ่อนเมื่อปิดขายแล้ว)
@@ -2255,23 +2285,19 @@ export default function Home() {
               <Steps current={1} />
             </div>
 
-            {/* มือถือ: เรียงลง (ถ้าซื้อตั๋วเข้าซุ้มแล้ว ย้าย Lucky Draw ขึ้นบนสุด) / คอมพิวเตอร์: 2 ตั๋วเรียงซ้ายขวา ลำดับเดิม */}
+            {/* มือถือ: เรียงลง / คอมพิวเตอร์: 2 ตั๋วเรียงซ้ายขวา
+                ซื้อแพ็ค 100 แล้ว: การ์ดตั๋วเข้าซุ้มใบละ 50 มาแทนการ์ดแพ็ค 100 ในตำแหน่งเดิม */}
             <div className="mt-8 flex flex-col gap-4 md:mt-10 md:grid md:grid-cols-2 md:items-start md:gap-6">
-              {TICKETS.map((t) => {
+              {shownTickets.map((t) => {
                 const q = Math.min(cart[t.id] ?? 0, maxOf(t.id));
-                // ตั๋วเข้าซุ้มที่ซื้อแล้ว (อนุมัติแล้ว): ตั๋วเป็นขาวดำ + ตราประทับ "ซื้อแล้ว"
-                const bought = t.id === "booth" && ownsBooth;
-                // มือถือ: ซื้อตั๋วเข้าซุ้มแล้ว → Lucky Draw ขึ้นบนสุด (md ขึ้นไปคืนลำดับเดิม)
-                const moveFirst = ownsBooth && t.id === "lucky";
 
                 // ส่วนบน: ตั๋วที่มีรูปใช้รูปเดียวกับหน้าหลัก / ตั๋วอื่นใช้การ์ดข้อความ
                 // ส่วนล่าง (หลังรอยประ): ราคา + ปุ่ม + - แยกจากตัวตั๋วเหมือนกันทุกใบ
                 // กดที่ตัวตั๋วไม่เปิดหน้าแสดงตั๋ว (หน้าแสดงตั๋วอยู่เฉพาะหน้า "ตั๋วของฉัน")
                 return (
-                  <div key={t.id} className={`pd-rise ${moveFirst ? "order-[-1] md:order-none" : ""}`}>
+                  <div key={t.id} className="pd-rise">
                     <div className="relative">
                       <Perforated
-                        className={bought ? "pd-scanned" : ""}
                         bg={t.shimmer}
                         text={t.fg}
                         dash={t.dash}
@@ -2302,7 +2328,12 @@ export default function Home() {
                               </p>
                               {t.id === "booth" && (
                                 <p className="mt-0.5 text-[11px] font-semibold opacity-80">
-                                  {ownsBooth ? "คุณซื้อตั๋วเข้าซุ้มแล้ว" : `ซื้อได้ ${MAX_BOOTH_SETS} ชุดต่อบัญชี`}
+                                  ซื้อได้ {MAX_BOOTH_SETS} ชุดต่อบัญชี
+                                </p>
+                              )}
+                              {t.id === "boothsingle" && (
+                                <p className="mt-0.5 text-[11px] font-semibold opacity-80">
+                                  ตั๋วเล่นซุ้มซื้อเพิ่ม · ซื้อได้ไม่จำกัด
                                 </p>
                               )}
                             </div>
@@ -2316,7 +2347,6 @@ export default function Home() {
                           </div>
                         }
                       />
-                      {bought && <BoughtStamp />}
                     </div>
                   </div>
                 );
@@ -2368,7 +2398,7 @@ export default function Home() {
                 <InfoBox
                   icon={<IconShield className="h-5 w-5" />}
                   title="ตั๋วแต่ละประเภทใช้แทนกันไม่ได้"
-                  text="ตั๋วเข้าซุ้ม 1 ชุด = ตั๋วเล่นซุ้ม 2 ใบ (ใบละ ฿50) + ตั๋วรับตั๋วกระดาษ 1 ใบ ซื้อได้ 1 ชุดต่อบัญชี ใช้ได้เฉพาะวันงานที่ระบุเท่านั้น"
+                  text="ตั๋วเข้าซุ้ม 1 ชุด = ตั๋วเล่นซุ้ม 2 ใบ (ใบละ ฿50) + ตั๋วรับตั๋วกระดาษ 1 ใบ ซื้อได้ 1 ชุดต่อบัญชี หลังซื้อชุดนี้แล้วซื้อตั๋วเล่นซุ้มเพิ่มได้ใบละ ฿50 ไม่จำกัด ใช้ได้เฉพาะวันงานที่ระบุเท่านั้น"
                 />
               </div>
             </div>
@@ -2732,11 +2762,14 @@ export default function Home() {
                     {TICKETS.map((t) => {
                       const mine = orders.filter((o) => o.ticket === t.id);
                       if (mine.length === 0) return null;
-                      const count = mine.filter((o) => !o.used).length; // ใบที่ยังไม่ใช้
+                      const count = mine.filter((o) => !o.used).length; // ใบที่ยังไม่ใช้ (ทุกใบ)
                       const usedCount = mine.length - count; // ใบที่ใช้แล้ว
                       const wonCount = mine.filter((o) => !o.used && o.won).length;
+                      // ตั๋วเข้าซุ้ม: ในชุด 100 บาท (1 ชุด = 3 ใบ) แยกจากตั๋วเล่นซุ้มใบเดี่ยวที่ซื้อเพิ่ม
+                      const setLeft = mine.filter((o) => !o.used && !o.single).length;
+                      const singleLeft = mine.filter((o) => !o.used && o.single).length;
                       // ตั๋วเข้าซุ้มแสดงเป็นชุด (1 ชุด = 3 ใบ) / Lucky Draw แสดงเป็นใบ
-                      const shownCount = t.id === "booth" ? Math.ceil(count / 3) : count;
+                      const shownCount = t.id === "booth" ? Math.ceil(setLeft / 3) : count;
                       // มีตั๋วถูกรางวัล: กรอบทอง + ออร่า + ประกาย + พื้นการ์ดสีทองวิบวับ / ไม่มี: พื้นวิบวับตามสีตั๋ว (ไม่มีกรอบ ไม่มีออร่า)
                       const goldWin = wonCount > 0;
 
@@ -2771,6 +2804,11 @@ export default function Home() {
                                   {shownCount}
                                   <span className="text-xs font-medium opacity-70"> {t.unit}</span>
                                 </p>
+                                {singleLeft > 0 && (
+                                  <p className="text-xs font-semibold opacity-80">
+                                    ตั๋วเล่นซุ้มซื้อเพิ่ม {singleLeft} ใบ
+                                  </p>
+                                )}
                                 {usedCount > 0 && (
                                   <p className="text-xs font-semibold opacity-70">ใช้แล้ว {usedCount} ใบ</p>
                                 )}

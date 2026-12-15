@@ -42,11 +42,12 @@ export async function GET() {
   return NextResponse.json({ orders: docs.map(toOrder), pending: open.map(toPaymentInfo) });
 }
 
-// เริ่มซื้อ: body = { items: [{ ticket, qty }], name, phone }  (ticket = "booth" | "lucky" | "luckypack")
+// เริ่มซื้อ: body = { items: [{ ticket, qty }], name, phone }  (ticket = "booth" | "lucky" | "luckypack" | "boothsingle")
 // รหัสพนักงานดึงจากบัญชีผู้ใช้ (ตั้งตอนสมัคร / ในโปรไฟล์) ไม่รับจากหน้าเว็บ
 // ซื้อ Lucky Draw (รวมแพ็ค Pre-order) แล้วบัญชียังไม่มีรหัสพนักงาน = ปฏิเสธ
 // แพ็ค Pre-order (200 บาท / 7 ใบ) ซื้อได้ไม่จำกัดแพ็ค แต่ปิดขายเมื่อถึงเวลา LUCKY_PACK_DEADLINE
-// ตั๋วเข้าซุ้มซื้อได้ 1 ชุดต่อบัญชี (นับเฉพาะรายการที่อนุมัติแล้ว = มีตั๋วในบัญชีแล้ว)
+// ตั๋วเข้าซุ้มแพ็ค 100 ซื้อได้ 1 ชุดต่อบัญชี (นับเฉพาะรายการที่อนุมัติแล้ว = มีตั๋วในบัญชีแล้ว)
+// ตั๋วเข้าซุ้มใบเดี่ยว (50 บาท) ซื้อได้ไม่จำกัด แต่ต้องเคยซื้อแพ็ค 100 (อนุมัติแล้ว) มาก่อนเท่านั้น
 // ผู้ใช้ที่ถูกแบน (สลีปไม่ผ่านการตรวจอัตโนมัติ) สร้างรายการไม่ได้จนกว่าจะหมดเวลาแบนหรือ admin ปลดแบน
 // ยังไม่ออกตั๋ว สร้างรายการรอโอน + QR พร้อมเพย์ (ยอด + Ref1 ฝังใน QR)
 // ตั๋วถูกออกเมื่อ admin อนุมัติสลีปเท่านั้น (ดู /api/admin/payments/[id])
@@ -109,12 +110,21 @@ export async function POST(req: Request) {
   const userId = new ObjectId(user.id);
   await expireStale(db, userId);
 
-  // ตั๋วเข้าซุ้ม: ซื้อได้ 1 ชุดต่อบัญชี มีตั๋วเข้าซุ้ม (อนุมัติแล้ว) อยู่ในบัญชี = ซื้อซ้ำไม่ได้
-  if (wanted.some((w) => w.ticket === "booth")) {
+  // ตั๋วเข้าซุ้ม: นับชุด 100 บาทที่ซื้อและอนุมัติแล้ว (นับจากใบ paper ที่ออกให้ 1 ใบต่อ 1 ชุด)
+  // - แพ็ค 100: ซื้อได้ 1 ชุดต่อบัญชี มีอยู่แล้ว = ซื้อซ้ำไม่ได้
+  // - ใบเดี่ยว 50: ต้องมีแพ็ค 100 ในบัญชีแล้วเท่านั้น (ซื้อพร้อมแพ็ค 100 ในรายการเดียวกันไม่ได้)
+  const wantsBoothSet = wanted.some((w) => w.ticket === "booth");
+  const wantsBoothSingle = wanted.some((w) => w.ticket === "boothsingle");
+  if (wantsBoothSet || wantsBoothSingle) {
     const ownedBooth = await db.collection("orders").countDocuments({ userId, ticket: "booth", part: "paper" });
-    if (ownedBooth >= BOOTH_MAX_SETS_PER_USER)
+    if (wantsBoothSet && ownedBooth >= BOOTH_MAX_SETS_PER_USER)
       return NextResponse.json(
         { error: `ตั๋วเข้าซุ้มซื้อได้ ${BOOTH_MAX_SETS_PER_USER} ชุดต่อบัญชี คุณซื้อไปแล้ว` },
+        { status: 400 },
+      );
+    if (wantsBoothSingle && ownedBooth < BOOTH_MAX_SETS_PER_USER)
+      return NextResponse.json(
+        { error: "ตั๋วเข้าซุ้มใบเดี่ยวซื้อได้เฉพาะผู้ที่ซื้อตั๋วเข้าซุ้มแพ็ค 100 บาทแล้วเท่านั้น" },
         { status: 400 },
       );
   }
