@@ -35,6 +35,14 @@ const RECEIVER = { th: "คอมเซเว่น เพื่อการก�
 // รูปการ์ดหน้าหลัก + พื้นหลังหน้าซื้อตั๋ว (ไฟล์ใน public/img/)
 const PAYCARD_IMG = "/img/gif.jpg";
 const PAYCARD2_IMG = "/img/paycard2.jpg"; // พื้นหลังหน้าซื้อตั๋ว
+const BOOTHS_IMG = "/img/booths.png"; // รูปที่ 2 ของสไลด์รูปใหญ่หน้าหลัก
+
+// รูปใหญ่หน้าหลักที่สลับกันเลื่อน (เพิ่มรูปได้ในลิสต์นี้) + ระยะเวลาสลับ (มิลลิวินาที)
+const HERO_IMAGES: { src: string; alt: string }[] = [
+  { src: PAYCARD_IMG, alt: `${EVENT.name} ${EVENT.tagline}` },
+  { src: BOOTHS_IMG, alt: `ซุ้มกิจกรรม ${EVENT.name}` },
+];
+const HERO_SLIDE_MS = 5000;
 
 // สัดส่วนกรอบรูปตั๋ว = สัดส่วนรูปจริง (p1/p2 ประมาณ 715×349) ทุกใบใช้ค่าเดียวกัน จึงเท่ากัน
 // ถ้าเปลี่ยนรูปใหม่ ให้แก้เป็น aspect-[กว้าง/สูง] ของรูปนั้น
@@ -460,6 +468,56 @@ function TicketImage({ src, alt }: { src: string; alt: string }) {
     <div className={`flex w-full items-center justify-center ${TICKET_IMG_ASPECT}`}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={src} alt={alt} className="block h-full w-full object-contain" />
+    </div>
+  );
+}
+
+/* ---------- สไลด์รูปใหญ่หน้าหลัก ----------
+   รูปเลื่อนไปทางซ้ายต่อเนื่องไปเรื่อย ๆ อย่างนุ่มนวล ทุก HERO_SLIDE_MS มิลลิวินาที
+   ต่อรูปแรกซ้ำไว้ท้ายสุด พอเลื่อนถึงรูปซ้ำแล้วสลับกลับต้นทางแบบไม่มีแอนิเมชัน (มองไม่เห็นรอยต่อ) จึงเลื่อนไปทางเดียวกันตลอด
+   ความสูง: มือถือตามรูป (ขั้นต่ำ 15rem) / จอใหญ่กำหนดคงที่ รูปที่สัดส่วนต่างกันถูกครอปแบบ cover */
+function HeroSlider({ images, intervalMs = HERO_SLIDE_MS }: { images: { src: string; alt: string }[]; intervalMs?: number }) {
+  const n = images.length;
+  const [index, setIndex] = useState(0);
+  const [animate, setAnimate] = useState(true);
+
+  useEffect(() => {
+    if (n < 2) return;
+    const t = setInterval(() => {
+      setAnimate(true);
+      setIndex((p) => p + 1);
+    }, intervalMs);
+    return () => clearInterval(t);
+  }, [n, intervalMs]);
+
+  // เลื่อนถึงรูปซ้ำท้ายสุดแล้ว: กลับไปรูปแรกทันที (ปิดแอนิเมชัน) แล้วเปิดแอนิเมชันกลับ
+  function onEnd(e: React.TransitionEvent<HTMLDivElement>) {
+    if (e.target !== e.currentTarget || index < n) return;
+    setAnimate(false);
+    setIndex(0);
+    requestAnimationFrame(() => requestAnimationFrame(() => setAnimate(true)));
+  }
+
+  const slides = n > 1 ? [...images, images[0]] : images;
+
+  return (
+    <div className="overflow-hidden">
+      <div
+        onTransitionEnd={onEnd}
+        className="flex min-h-[15rem] md:h-[18rem] lg:h-[22rem]"
+        style={{
+          transform: `translate3d(-${index * 100}%, 0, 0)`,
+          transition: animate ? "transform 0.9s cubic-bezier(0.65, 0, 0.35, 1)" : "none",
+          willChange: "transform",
+        }}
+      >
+        {slides.map((s, i) => (
+          <div key={`${s.src}-${i}`} aria-hidden={i >= n ? true : undefined} className="w-full shrink-0">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={s.src} alt={i >= n ? "" : s.alt} className="block h-full w-full object-cover object-center" />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -2142,12 +2200,8 @@ export default function Home() {
               </header>
 
               <div className="relative">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={PAYCARD_IMG}
-                  alt={`${EVENT.name} ${EVENT.tagline}`}
-                  className="block h-auto min-h-[15rem] w-full object-cover object-center md:h-[18rem] lg:h-[22rem]"
-                />
+                {/* สไลด์รูปใหญ่: เลื่อนสลับซ้าย-ขวาอัตโนมัติทุก 5 วิ */}
+                <HeroSlider images={HERO_IMAGES} />
                 {/* ไล่สีเข้มจากด้านล่างขึ้นบน กลืนกับพื้นหลังเว็บ (เริ่มไล่ต่ำลง ให้เห็นรูปมากขึ้น) */}
                 <div
                   aria-hidden
