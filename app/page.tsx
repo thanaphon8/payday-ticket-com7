@@ -195,6 +195,7 @@ type Order = {
   empCode?: string; // รหัสพนักงาน (ตั๋ว Lucky Draw)
   won?: boolean; // ตั๋วใบนี้ถูกรางวัลแล้ว
   wonAt?: string;
+  wonRank?: number; // ลำดับที่ตั๋วใบนี้ถูกรางวัล (คนแรก = 1)
   part?: "booth" | "paper"; // ตั๋วเข้าซุ้ม: booth = ตั๋วเล่นซุ้ม (฿50) / paper = ตั๋วรับตั๋วกระดาษ (ไม่มีมูลค่า)
   pack?: boolean; // ตั๋ว Lucky Draw ใบนี้มาจากแพ็ค Pre-order
   single?: boolean; // ตั๋วเล่นซุ้มใบนี้มาจากการซื้อเพิ่มแบบใบเดี่ยว
@@ -631,12 +632,14 @@ const TicketPass = memo(function TicketPass({
     />
   );
 
+  const wonText = `ตั๋วใบนี้ถูกรางวัล${order.wonRank ? `ลำดับที่ ${order.wonRank}` : ""}! ยินดีด้วย`;
+
   // ตั๋วถูกรางวัล: กรอบสีทอง (โหมดเบา = ทองนิ่ง ไม่มีประกาย/ออร่า)
   const shown = order.won ? (
     calm ? (
       <div className="pd-gold-static relative rounded-[2rem] p-2">
         <p className="pb-2 text-center text-sm font-extrabold tracking-wide text-[#5a3b00]">
-          ตั๋วใบนี้ถูกรางวัล! ยินดีด้วย
+          {wonText}
         </p>
         {pass}
       </div>
@@ -648,7 +651,7 @@ const TicketPass = memo(function TicketPass({
           ))}
         </div>
         <p className="pb-2 text-center text-sm font-extrabold tracking-wide text-[#5a3b00]">
-          ตั๋วใบนี้ถูกรางวัล! ยินดีด้วย
+          {wonText}
         </p>
         {pass}
       </div>

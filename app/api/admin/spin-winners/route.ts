@@ -37,7 +37,7 @@ export async function GET() {
   const docs = await db
     .collection("orders")
     .find({ ticket: "lucky", won: true })
-    .sort({ wonAt: 1 })
+    .sort({ wonAt: 1, _id: 1 })
     .limit(MAX_ROWS)
     .toArray();
 

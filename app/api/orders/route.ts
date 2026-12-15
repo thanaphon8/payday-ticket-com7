@@ -39,7 +39,20 @@ export async function GET() {
       .limit(20)
       .toArray(),
   ]);
-  return NextResponse.json({ orders: docs.map(toOrder), pending: open.map(toPaymentInfo) });
+
+  // ลำดับที่ถูกรางวัลของตั๋ว Lucky Draw (คนแรก = 1) เรียงแบบเดียวกับ /api/admin/spin-winners
+  const rankById = new Map<string, number>();
+  if (docs.some((d) => d.ticket === "lucky" && d.won === true)) {
+    const winners = await db
+      .collection("orders")
+      .find({ ticket: "lucky", won: true }, { projection: { _id: 1 } })
+      .sort({ wonAt: 1, _id: 1 })
+      .toArray();
+    winners.forEach((w, i) => rankById.set(w._id.toString(), i + 1));
+  }
+
+  const orders = docs.map((d) => ({ ...toOrder(d), wonRank: rankById.get(d._id.toString()) }));
+  return NextResponse.json({ orders, pending: open.map(toPaymentInfo) });
 }
 
 // เริ่มซื้อ: body = { items: [{ ticket, qty }], name, phone }  (ticket = "booth" | "lucky" | "luckypack" | "boothsingle")
