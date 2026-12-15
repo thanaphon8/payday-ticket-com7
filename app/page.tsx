@@ -33,7 +33,7 @@ const EVENT = {
 const RECEIVER = { th: "คอมเซเว่น เพื่อการกุศล", en: "COM7 PUBLIC CO.,LTD. FOR CHARITY" };
 
 // รูปการ์ดหน้าหลัก + พื้นหลังหน้าซื้อตั๋ว (ไฟล์ใน public/img/)
-const PAYCARD_IMG = "/img/paycard.jpg";
+const PAYCARD_IMG = "/img/gif.jpg";
 const PAYCARD2_IMG = "/img/paycard2.jpg"; // พื้นหลังหน้าซื้อตั๋ว
 
 // สัดส่วนกรอบรูปตั๋ว = สัดส่วนรูปจริง (p1/p2 ประมาณ 715×349) ทุกใบใช้ค่าเดียวกัน จึงเท่ากัน
