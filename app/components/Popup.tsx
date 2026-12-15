@@ -3,14 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 
 // เปิด/ปิดการแสดง popup ทั้งหมด (false = ไม่แสดงเลย ถ้ามีแคมเปญใหม่ให้เปลี่ยนเป็น true)
-const POPUP_ENABLED = false;
+const POPUP_ENABLED = true;
 
 // รูปในการ์ด popup (ไฟล์ใน public/img/) กรอบการ์ดจะพอดีกับสัดส่วนรูปเอง
-const POPUP_IMG = "/img/popup.png";
-const POPUP_ALT = "โปรโมชั่น Payday Park";
+const POPUP_IMG = "/img/popup2.png";
+const POPUP_ALT = "โปรโมทตั๋วเข้าซุ้ม 50 บาท ซื้อได้ไม่จำกัด เมื่อซื้อแพ็คตั๋วเข้าซุ้ม 100 บาทแล้ว";
 // เก็บ "วันที่" ที่ผู้ใช้กดไม่แสดงวันนี้ (พรุ่งนี้จะแสดงอีกครั้ง)
 // ถ้าเปลี่ยนรูป/แคมเปญใหม่ ให้เปลี่ยนเลขเวอร์ชัน (v1 → v2) ทุกคนจะเห็น popup อีกครั้งทันที
-const HIDE_KEY = "payday-popup-hide-v1";
+const HIDE_KEY = "payday-popup-hide-v2";
 const CLOSE_MS = 320; // ระยะเวลาเอฟเฟคตอนปิด (ต้องตรงกับ animation ใน <style> ด้านล่าง)
 
 // วันที่วันนี้ตามเวลาไทย รูปแบบ YYYY-MM-DD (เปลี่ยนวันตอนเที่ยงคืนเวลาไทย)
