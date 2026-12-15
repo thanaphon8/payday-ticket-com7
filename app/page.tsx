@@ -125,6 +125,8 @@ const PACK_PRICE = 200;
 const PACK_SIZE = 7;
 const PACK_DEADLINE_MS = new Date("2026-12-01T00:00:00+07:00").getTime();
 const PACK_DEADLINE_LABEL = "30 พฤศจิกายน 2569";
+// เปิด/ซ่อนการ์ด Pre-order ชั่วคราว: false = ซ่อน (โค้ดยังอยู่ครบ) เปลี่ยนเป็น true เพื่อแสดงกลับ
+const SHOW_PACK = false;
 const MAX_PACKS = 100; // จำนวนแพ็คสูงสุดต่อการซื้อ 1 ครั้ง (กันกดพลาด ต้องตรงกับ MAX_PACKS ใน lib/tickets.ts)
 
 const PACK_DEF: TicketDef = {
@@ -1255,7 +1257,7 @@ export default function Home() {
   const [justBought, setJustBought] = useState<Order[] | null>(null);
 
   // แพ็ค Pre-order ยังเปิดขายอยู่ไหม (ปิดเมื่อถึง PACK_DEADLINE_MS: ซ่อนการ์ดแพ็ค + ล็อกจำนวนเป็น 0)
-  const [packOpen, setPackOpen] = useState(true);
+  const [packOpen, setPackOpen] = useState(SHOW_PACK);
 
   // จำนวนตั๋วที่ขายแล้วทั้งหมด (แสดงในหน้าหลัก): booth = ชุด / lucky = ใบ
   const [sold, setSold] = useState<Record<TicketId, number> | null>(null);
@@ -1337,7 +1339,7 @@ export default function Home() {
   useEffect(() => {
     const check = () => {
       const o = Date.now() < PACK_DEADLINE_MS;
-      setPackOpen(o);
+      setPackOpen(o && SHOW_PACK);
       return o;
     };
     if (!check()) return;
