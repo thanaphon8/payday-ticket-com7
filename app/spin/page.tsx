@@ -2142,8 +2142,8 @@ export default function SpinPage() {
                                   +
                                 </button>
                               </div>
-                              <div className="mt-3 flex flex-wrap justify-center gap-2">
-                                {[1, 3, 5, 10].map((n) => (
+                              <div className="mt-3 flex flex-wrap justify-center gap-1">
+                                {[1, 3, 5, 10, 20].map((n) => (
                                   <button
                                     key={n}
                                     type="button"
