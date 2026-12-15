@@ -160,7 +160,7 @@ const BOOTH_SINGLE_DEF: TicketDef = {
   sub: "BOOTH PLAY TICKET",
   unit: "ใบ",
   homeNote: "ซื้อตั๋วเล่นซุ้มเพิ่ม ใบละ ฿50",
-  homeImage: "/img/p1.png",
+  homeImage: "/img/p11.png", // รูปการ์ดตั๋วเข้าซุ้มใบละ 50 (ไฟล์ใน public/img/)
   blurb: "1 ใบ = ตั๋วเล่นซุ้ม ฿50 ซื้อได้ไม่จำกัด สำหรับผู้ที่ซื้อตั๋วเข้าซุ้มแพ็ค 100 บาทแล้ว",
   price: BOOTH_SINGLE_PRICE,
   layout: "banner",
