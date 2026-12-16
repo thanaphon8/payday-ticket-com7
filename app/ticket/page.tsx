@@ -44,6 +44,7 @@ const PHONE_MAX_SIDE = 768; // จอด้านสั้นเล็กกว�
 const WIDE_MIN = 1024; // จอกว้างเท่านี้ขึ้นไป = เลย์เอาต์ 2 คอลัมน์ (คอมพิวเตอร์)
 const LAND_MIN = 560; // มือถือ/จอที่หันแนวนอนและกว้างเท่านี้ขึ้นไป = เลย์เอาต์ 2 คอลัมน์เหมือนคอมพิวเตอร์
 const COINS_SRC = "/sound/coins.mp3"; // เสียงตอนยิงผ่าน / รับเงินสดสำเร็จ
+const PAPER_SRC = "/sound/paper.mp3"; // เสียงตอนยิงบาร์โค้ดตั๋วกระดาษผ่าน (ซุ้มตั๋วกระดาษเท่านั้น)
 
 const META: Record<ResultKind, { title: string; sub: string; bg: string }> = {
   ok: { title: "ผ่าน", sub: "ตัดตั๋วแล้ว", bg: "bg-green-600" },
@@ -82,6 +83,21 @@ function pageList(cur: number, total: number): (number | "…")[] {
 let sharedCtx: AudioContext | null = null;
 // ใช้ Audio element ตัวเดียวสำหรับเสียงเหรียญ (โหลดครั้งเดียว เล่นซ้ำได้เร็ว)
 let coinsAudio: HTMLAudioElement | null = null;
+// Audio element สำหรับเสียงตั๋วกระดาษ
+let paperAudio: HTMLAudioElement | null = null;
+
+function playPaper() {
+  try {
+    if (!paperAudio) {
+      paperAudio = new Audio(PAPER_SRC);
+      paperAudio.preload = "auto";
+    }
+    paperAudio.currentTime = 0;
+    paperAudio.play().catch(() => {});
+  } catch {
+    /* เล่นเสียงไม่ได้ ข้ามได้ */
+  }
+}
 
 function playCoins() {
   try {
@@ -96,7 +112,17 @@ function playCoins() {
   }
 }
 
-function tone(ok: boolean) {
+function tone(ok: boolean, paper = false) {
+  // ซุ้มตั๋วกระดาษยิงผ่าน: เล่นเสียง paper.mp3 อย่างเดียว (ไม่มีเสียงบี๊บ/เหรียญ)
+  if (ok && paper) {
+    playPaper();
+    try {
+      navigator.vibrate?.(80);
+    } catch {
+      /* ไม่รองรับการสั่น ข้ามได้ */
+    }
+    return;
+  }
   try {
     const C = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!sharedCtx || sharedCtx.state === "closed") sharedCtx = new C();
@@ -770,6 +796,7 @@ export default function TicketScanPage() {
   const resultRef = useRef<ScanResult | null>(null);
   const cashOpenRef = useRef(false);
   const cashDoneRef = useRef(false);
+  const paperRef = useRef(false); // ซุ้มนี้เป็นซุ้มตั๋วกระดาษหรือไม่ (ใช้เลือกเสียงตอนยิงผ่าน)
   const cashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
   const pendRef = useRef<{ code: string; count: number; at: number }>({ code: "", count: 0, at: 0 });
@@ -780,6 +807,7 @@ export default function TicketScanPage() {
   const cursorsRef = useRef<(string | undefined)[]>([undefined]); // cursors[i] = ค่า before ของหน้า i+1
   const loadHistRef = useRef<() => void>(() => {});
   cashOpenRef.current = cashOpen;
+  paperRef.current = booth?.kind === "paper";
   cashDoneRef.current = cashDone !== null;
   filterRef.current = histFilter;
 
@@ -938,7 +966,7 @@ export default function TicketScanPage() {
         };
         setUndoErr("");
         showResult(r);
-        tone(r.result === "ok");
+        tone(r.result === "ok", paperRef.current);
         loadHistory(); // ประวัติ + ยอดรวมจากเซิร์ฟเวอร์
       } catch {
         lastRef.current = { code: "", at: 0 };
@@ -1992,16 +2020,6 @@ export default function TicketScanPage() {
           >
             {result.result === "ok" ? "ยืนยัน" : "สแกนต่อ"}
           </button>
-          {result.result === "ok" && (
-            <button
-              type="button"
-              onClick={() => undo(result.code)}
-              disabled={undoBusy}
-              className="mt-3 min-h-12 w-full max-w-xs rounded-full border-2 border-white px-8 py-2.5 text-base font-bold text-white disabled:opacity-60"
-            >
-              {undoBusy ? "กำลังคืนตั๋ว..." : "คืนตั๋ว"}
-            </button>
-          )}
         </div>
       )}
 
