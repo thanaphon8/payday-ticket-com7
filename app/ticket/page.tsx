@@ -92,10 +92,40 @@ function playPaper() {
       paperAudio = new Audio(PAPER_SRC);
       paperAudio.preload = "auto";
     }
+    paperAudio.muted = false;
     paperAudio.currentTime = 0;
     paperAudio.play().catch(() => {});
   } catch {
     /* เล่นเสียงไม่ได้ ข้ามได้ */
+  }
+}
+
+// iOS Safari อนุญาตเล่นเสียงได้เฉพาะ element ที่เคย "ปลดล็อก" ด้วยการแตะ/กดของผู้ใช้
+// สแกนด้วยกล้องไม่มีการแตะ จึงต้องปลดล็อกเสียงไว้ก่อนตั้งแต่แตะครั้งแรกของหน้า
+function unlockAudio() {
+  try {
+    if (!coinsAudio) {
+      coinsAudio = new Audio(COINS_SRC);
+      coinsAudio.preload = "auto";
+    }
+    if (!paperAudio) {
+      paperAudio = new Audio(PAPER_SRC);
+      paperAudio.preload = "auto";
+    }
+    for (const a of [coinsAudio, paperAudio]) {
+      a.muted = true;
+      a.play()
+        .then(() => {
+          a.pause();
+          a.currentTime = 0;
+          a.muted = false;
+        })
+        .catch(() => {
+          a.muted = false;
+        });
+    }
+  } catch {
+    /* ปลดล็อกไม่ได้ ข้ามได้ */
   }
 }
 
@@ -1127,6 +1157,24 @@ export default function TicketScanPage() {
       openCash();
     }
   };
+  // ปลดล็อกเสียง (iOS) ตั้งแต่แตะ/กดครั้งแรก
+  useEffect(() => {
+    const once = () => {
+      unlockAudio();
+      window.removeEventListener("pointerdown", once, true);
+      window.removeEventListener("touchend", once, true);
+      window.removeEventListener("keydown", once, true);
+    };
+    window.addEventListener("pointerdown", once, true);
+    window.addEventListener("touchend", once, true);
+    window.addEventListener("keydown", once, true);
+    return () => {
+      window.removeEventListener("pointerdown", once, true);
+      window.removeEventListener("touchend", once, true);
+      window.removeEventListener("keydown", once, true);
+    };
+  }, []);
+
   useEffect(() => {
     if (gate !== "ok") return;
     const onKey = (e: KeyboardEvent) => keyRef.current(e);
@@ -1427,6 +1475,7 @@ export default function TicketScanPage() {
   async function unlock(e: FormEvent) {
     e.preventDefault();
     if (!user.trim() || !pw || pwBusy) return;
+    unlockAudio();
     setPwBusy(true);
     setPwErr("");
     try {
