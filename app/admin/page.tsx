@@ -1952,7 +1952,7 @@ export default function AdminPage() {
         </aside>
 
         <div className="min-w-0 flex-1">
-          <div className="mx-auto w-full max-w-lg px-4 pb-16 pt-5 sm:max-w-3xl sm:px-6 sm:pt-8 md:max-w-4xl md:px-8">
+          <div className="mx-auto w-full max-w-lg px-4 pb-16 pt-5 sm:max-w-3xl sm:px-6 sm:pt-8 md:mx-0 md:max-w-none md:px-6 lg:px-8">
             <main className="min-w-0">
               <header>
                 <div className="flex items-center gap-3">
