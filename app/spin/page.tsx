@@ -185,6 +185,7 @@ function ticketStyle(code: string, idx: number, n: number) {
 const SPIN_SRC = "/sound/spin.mp3"; // เสียงตอนสุ่ม (วนลูปจนเลขหลักสุดท้ายหยุด)
 const NUMBER_SRC = "/sound/number.mp3"; // เสียงตอนเลขหยุดทีละหลัก
 const VICTORY_SRC = "/sound/victory.mp3"; // เสียงตอนสุ่มครบทุกหลักแล้ว (ประกาศผู้ถูกรางวัล)
+const AFTERSPIN_SRC = "/sound/afterspin.mp3"; // เสียงเพิ่มเติมตอนผลสุ่มออก (เล่นพร้อมเสียงประกาศผู้ถูกรางวัล)
 
 let spinAudio: HTMLAudioElement | null = null;
 function prepareSpin() {
@@ -243,6 +244,34 @@ function stopVictory() {
   victoryAudio.pause();
   try {
     victoryAudio.currentTime = 0;
+  } catch {
+    /* ไม่เป็นไร */
+  }
+}
+
+let afterSpinAudio: HTMLAudioElement | null = null;
+function prepareAfterSpin() {
+  if (typeof window === "undefined") return;
+  if (!afterSpinAudio) {
+    afterSpinAudio = new Audio(AFTERSPIN_SRC);
+    afterSpinAudio.preload = "auto";
+  }
+}
+function playAfterSpin() {
+  prepareAfterSpin();
+  if (!afterSpinAudio) return;
+  try {
+    afterSpinAudio.currentTime = 0;
+  } catch {
+    /* ยังโหลดไม่เสร็จ เล่นจากต้นอยู่แล้ว */
+  }
+  void afterSpinAudio.play().catch(() => {});
+}
+function stopAfterSpin() {
+  if (!afterSpinAudio) return;
+  afterSpinAudio.pause();
+  try {
+    afterSpinAudio.currentTime = 0;
   } catch {
     /* ไม่เป็นไร */
   }
@@ -516,6 +545,7 @@ export default function SpinPage() {
   useEffect(() => {
     prepareSpin();
     prepareVictory();
+    prepareAfterSpin();
     const n = new Audio(NUMBER_SRC);
     n.preload = "auto";
   }, []);
@@ -533,6 +563,7 @@ export default function SpinPage() {
       queueTimer.current = null;
       stopSpin();
       stopVictory();
+      stopAfterSpin();
       fwActive.current = false;
       cancelAnimationFrame(fwRaf.current);
     };
@@ -820,6 +851,7 @@ export default function SpinPage() {
     setWinnerClosing(false);
     celebrate(); // ระเบิด + พลุ + กระดาษทอง ค้างอยู่จนกว่าจะกดปิดการ์ด (closeWinner)
     playVictory(); // เสียงประกาศผู้ถูกรางวัล (victory.mp3)
+    playAfterSpin(); // เสียงเพิ่มเติมตอนผลสุ่มออก (afterspin.mp3)
     sfx.hit(); // เสียงตู้มตอนผลออก
     setShake(true); // ผลออกปุ๊บ จอสั่น
     timersRef.current.push(setTimeout(() => setShake(false), 1000));
@@ -867,6 +899,7 @@ export default function SpinPage() {
     timersRef.current = [];
     clearFx(); // กดสุ่มซ้ำเร็ว ๆ: พลุ/กระดาษทองรอบก่อนต้องหายหมด
     stopVictory(); // กันเสียงชนะรอบก่อนค้างอยู่
+    stopAfterSpin(); // กันเสียง afterspin รอบก่อนค้างอยู่
     setWinnerClosing(false);
     setHiddenCodes([]);
     setPopCodes([]);
@@ -994,8 +1027,10 @@ export default function SpinPage() {
     fxRef.current.forEach(clearTimeout);
     clearFx(); // กดปุ๊บ พลุ/กระดาษทองรอบก่อนหายทันที (ไม่รอค้อนทุบเสร็จ)
     stopVictory();
+    stopAfterSpin();
     prepareSpin(); // เตรียมไฟล์เสียงตอนผู้ใช้กด (ผ่านนโยบาย autoplay ของเบราว์เซอร์)
     prepareVictory();
+    prepareAfterSpin();
     sfx.swing(); // สร้าง/ปลุก AudioContext ตอนผู้ใช้กด + เสียงค้อนเหวี่ยง
     setHammer(true);
     fxRef.current = [
@@ -1009,7 +1044,7 @@ export default function SpinPage() {
     ];
   }
 
-  // กด Space: ยังไม่มีผู้ถูกรางวัล = เริ่มสุ่ม / ผลออกแล้ว = ปิดการ์ดผู้ถูกรางวัล (พิธีกรไม่ต้องแตะเมาส์)
+  // กด Space หรือ Enter: ยังไม่มีผู้ถูกรางวัล = เริ่มสุ่ม / ผลออกแล้ว = ปิดการ์ดผู้ถูกรางวัล (พิธีกรไม่ต้องแตะเมาส์)
   // (ไม่ใส่ deps เพื่อให้ได้ state ล่าสุดทุกครั้งที่เรนเดอร์)
   useEffect(() => {
     const isTyping = (el: HTMLElement | null) =>
@@ -1019,13 +1054,16 @@ export default function SpinPage() {
         setShowSettings(false);
         return;
       }
-      if (e.code !== "Space") return;
+      const isSpace = e.code === "Space";
+      const isEnter = e.code === "Enter" || e.code === "NumpadEnter";
+      if (!isSpace && !isEnter) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isTyping(e.target as HTMLElement | null)) return;
+      if (isEnter && gate !== "ok") return; // หน้ากรอกรหัส: ปล่อยให้ Enter กดปุ่มส่งฟอร์มตามปกติ
       e.preventDefault(); // กันหน้าเลื่อน / กันปุ่มที่โฟกัสอยู่ถูกกดซ้ำ
       if (e.repeat || gate !== "ok") return;
       if (showSettings) {
-        setShowSettings(false); // กด Space ตอนเปิดหน้าตั้งค่า = ปิดหน้าตั้งค่า (ไม่เริ่มสุ่ม)
+        setShowSettings(false); // กด Space/Enter ตอนเปิดหน้าตั้งค่า = ปิดหน้าตั้งค่า (ไม่เริ่มสุ่ม)
         return;
       }
       (document.activeElement as HTMLElement | null)?.blur?.();
@@ -2226,7 +2264,7 @@ export default function SpinPage() {
                   {idle && (
                     <p className="text-center text-[11px] text-white/80 sm:text-xs">
                       กดปุ่ม{`"เริ่มสุ่ม"`}
-                      <span className="hidden md:inline"> หรือดึงคันโยกด้านขวา</span> หรือกด Space เพื่อสุ่มผู้ถูกรางวัล
+                      <span className="hidden md:inline"> หรือดึงคันโยกด้านขวา</span> หรือกด Space / Enter เพื่อสุ่มผู้ถูกรางวัล
                     </p>
                   )}
                 </div>
@@ -2412,7 +2450,7 @@ export default function SpinPage() {
         </div>
       </main>
 
-      {/* ===== ผู้ถูกรางวัล (การ์ดลอยเหนือหน้า เลื่อนขึ้นจากด้านล่าง กด Space หรือปุ่มปิดแล้วเลื่อนลง) ===== */}
+      {/* ===== ผู้ถูกรางวัล (การ์ดลอยเหนือหน้า เลื่อนขึ้นจากด้านล่าง กด Space/Enter หรือปุ่มปิดแล้วเลื่อนลง) ===== */}
       {winner && !spinning && bn > 1 && (
         <section
           ref={winnerCardRef}
@@ -2431,7 +2469,7 @@ export default function SpinPage() {
               disabled={winnerClosing}
               className="min-h-9 rounded-full border-2 border-[#6b4200]/60 bg-[#ffe27a] px-4 text-xs font-bold text-[#5a3500] sm:text-sm"
             >
-              ปิด (Space)
+              ปิด (Enter)
             </button>
           </div>
 
@@ -2544,7 +2582,7 @@ export default function SpinPage() {
                   disabled={winnerClosing}
                   className="absolute right-3 top-3 min-h-9 rounded-full border-2 border-[#6b4200]/60 bg-white/30 px-4 text-xs font-bold text-[#5a3500] sm:text-sm"
                 >
-                  ปิด (Space)
+                  ปิด (Enter)
                 </button>
                 <p className="pr-28 text-sm font-extrabold tracking-widest text-[#7a4b00] sm:text-base">
                   ยินดีด้วย! ผู้ถูกรางวัล
