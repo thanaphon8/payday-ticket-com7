@@ -66,6 +66,7 @@ function orgOfUser(u: Document | undefined) {
 // slip.check = ผล OCR เทียบกับรายการ (null = สลีปเก่าที่ยังไม่เคยตรวจ) / slip.driveUrl = ลิงก์รูปสลีปใน Google Drive
 // avatarUrl = รูปโปรไฟล์ผู้ซื้อ / retry = ไม่ใช่ null ถ้าส่งสลีปใหม่ในออเดอร์เดิมหลังถูกปฏิเสธ (แท็ก "แก้ไข")
 // empCode / company / department = ข้อมูลของผู้ซื้อ (ไว้ให้หน้าเว็บค้นหา)
+// username = ชื่อผู้ใช้ที่ผู้ซื้อลงทะเบียนไว้ (null = ไม่พบบัญชี)
 export async function GET(req: Request) {
   const guard = await requireAdmin();
   if (!guard.ok) return NextResponse.json({ error: guard.status === 401 ? "กรุณาเข้าสู่ระบบ" : "ไม่มีสิทธิ์" }, { status: guard.status });
@@ -110,7 +111,17 @@ export async function GET(req: Request) {
         .collection("users")
         .find(
           { _id: { $in: userIds } },
-          { projection: { avatarFileId: 1, avatarAt: 1, empCode: 1, companyId: 1, departmentId: 1, branchId: 1 } },
+          {
+            projection: {
+              username: 1,
+              avatarFileId: 1,
+              avatarAt: 1,
+              empCode: 1,
+              companyId: 1,
+              departmentId: 1,
+              branchId: 1,
+            },
+          },
         )
         .toArray()
     : [];
@@ -127,6 +138,7 @@ export async function GET(req: Request) {
       ref: d.ref as string,
       name: d.name as string,
       phone: d.phone as string,
+      username: typeof user?.username === "string" && user.username ? user.username : null,
       empCode: org.empCode ?? (typeof d.empCode === "string" && d.empCode ? d.empCode : null),
       company: org.company,
       department: org.department,

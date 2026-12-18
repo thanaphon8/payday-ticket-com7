@@ -14,7 +14,7 @@ import { Prompt } from "next/font/google";
 const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600", "700", "800"] });
 
 type ListTab = "reviewing" | "approved" | "auto" | "rejected";
-type Tab = ListTab | "summary" | "scans" | "bans" | "spin";
+type Tab = ListTab | "summary" | "scans" | "bans" | "spin" | "members";
 type SlipCheck = {
   amount: number | null;
   amountOk: boolean;
@@ -32,6 +32,7 @@ type Item = {
   ref: string;
   name: string;
   phone: string;
+  username: string | null; // username ที่ผู้ซื้อลงทะเบียนไว้ (null = ไม่พบบัญชี)
   empCode: string | null;
   company: string | null;
   department: string | null; // แผนก (สำนักงานใหญ่) หรือสาขา (หน้าร้าน)
@@ -142,6 +143,23 @@ type SpinWinner = {
   department: string | null;
   avatarUrl: string | null;
 };
+// ผู้ลงทะเบียนทั้งหมด (แม้ยังไม่เคยซื้อตั๋ว) พร้อมจำนวนตั๋วที่อนุมัติแล้ว (รวมตั๋วจากแพ็ค Pre-order)
+// boothSets = ตั๋วเข้าซุ้มนับเป็นชุด / boothTickets = ตั๋วเข้าซุ้มนับเป็นใบ / lucky = Lucky Draw (ใบ)
+type Member = {
+  id: string;
+  username: string;
+  name: string;
+  phone: string;
+  empCode: string | null;
+  company: string | null;
+  department: string | null;
+  avatarUrl: string | null;
+  createdAt: string;
+  boothSets: number;
+  boothTickets: number;
+  lucky: number;
+};
+type MemberData = { total: number; members: Member[] };
 type BanDuration = "1h" | "24h" | "7d" | "permanent";
 // โหมดลบตั๋ว: tickets = ลบเฉพาะตั๋ว (เก็บรายการโอนไว้) / all = ลบทั้งรายการ (รายการโอน + สลิป + ตั๋วทุกใบ)
 type DeleteMode = "tickets" | "all";
@@ -418,6 +436,7 @@ export default function AdminPage() {
   const [scanData, setScanData] = useState<ScanData | null>(null);
   const [banList, setBanList] = useState<BanRow[] | null>(null);
   const [spinList, setSpinList] = useState<SpinWinner[] | null>(null);
+  const [memberData, setMemberData] = useState<MemberData | null>(null);
   const [query, setQuery] = useState(""); // คำค้นหา (ชื่อ / รหัสพนักงาน / แผนก / เบอร์โทร) ใช้กับทุกแถบที่เป็นรายชื่อ
   const [boothFilter, setBoothFilter] = useState(""); // กรองประวัติสแกนเฉพาะซุ้ม ("" = ทุกซุ้ม)
   const [menuOpen, setMenuOpen] = useState(false); // มือถือ: เมนูรายการเต็มจอ
@@ -475,9 +494,18 @@ export default function AdminPage() {
       const seq = ++loadSeq.current;
       const qNow = queryRef.current.trim();
       const current = tabRef.current;
-      const special = current === "summary" || current === "scans" || current === "bans" || current === "spin";
+      const special =
+        current === "summary" ||
+        current === "scans" ||
+        current === "bans" ||
+        current === "spin" ||
+        current === "members";
       const listStatus: ListTab =
-        current === "summary" || current === "scans" || current === "bans" || current === "spin"
+        current === "summary" ||
+        current === "scans" ||
+        current === "bans" ||
+        current === "spin" ||
+        current === "members"
           ? "reviewing"
           : current;
       // ตอนค้นหา: ให้เซิร์ฟเวอร์ค้นจากข้อมูลทั้งหมด (ไม่ติดลิมิตจำนวนรายการล่าสุด)
@@ -495,7 +523,9 @@ export default function AdminPage() {
               ? `/api/admin/bans${qNow ? "?all=1" : ""}`
               : current === "spin"
                 ? "/api/admin/spin-winners"
-                : null;
+                : current === "members"
+                  ? "/api/admin/members"
+                  : null;
       const [res, extraRes] = await Promise.all([
         fetch(`/api/admin/payments?status=${listStatus}${qNow && !special ? "&all=1" : ""}`, { cache: "no-store" }),
         extraUrl ? fetch(extraUrl, { cache: "no-store" }) : Promise.resolve(null),
@@ -534,7 +564,9 @@ export default function AdminPage() {
                 ? "โหลดประวัติสแกนไม่ได้ กำลังลองใหม่"
                 : current === "spin"
                   ? "โหลดรายชื่อผู้ถูกรางวัลไม่ได้ กำลังลองใหม่"
-                  : "โหลดรายชื่อผู้ถูกแบนไม่ได้ กำลังลองใหม่",
+                  : current === "members"
+                    ? "โหลดรายชื่อผู้ลงทะเบียนไม่ได้ กำลังลองใหม่"
+                    : "โหลดรายชื่อผู้ถูกแบนไม่ได้ กำลังลองใหม่",
           );
         } else if (current === "summary") {
           setSummary((await extraRes.json()) as Summary);
@@ -573,6 +605,8 @@ export default function AdminPage() {
           setCashMeta({ resetAt: d.cashResetAt ?? null, canUndo: !!d.cashCanUndo });
         } else if (current === "spin") {
           setSpinList(((await extraRes.json()) as { winners: SpinWinner[] }).winners);
+        } else if (current === "members") {
+          setMemberData((await extraRes.json()) as MemberData);
         } else {
           setBanList(((await extraRes.json()) as { bans: BanRow[] }).bans);
         }
@@ -688,6 +722,7 @@ export default function AdminPage() {
     setScanData(null);
     setBanList(null);
     setSpinList(null);
+    setMemberData(null);
     setQuery("");
     setBoothFilter("");
     setCounts({ reviewing: 0, approved: 0, auto: 0, rejected: 0, bans: 0 });
@@ -1164,6 +1199,7 @@ export default function AdminPage() {
     ["auto", "อัตโนมัติ"],
     ["rejected", "ปฏิเสธ"],
     ["bans", "ถูกแบน"],
+    ["members", "รายชื่อ"],
     ["summary", "สรุปยอด"],
     ["scans", "สแกนตั๋ว"],
     ["spin", "ผลสุ่ม Spin"],
@@ -1178,9 +1214,11 @@ export default function AdminPage() {
           ? "ผู้ใช้ที่ถูกแบน"
           : tab === "spin"
             ? "ผู้ถูกรางวัล Spin"
-            : tab === "auto"
-              ? "อนุมัติอัตโนมัติ"
-              : "ตรวจสลิป";
+            : tab === "members"
+              ? "รายชื่อผู้ลงทะเบียน"
+              : tab === "auto"
+                ? "อนุมัติอัตโนมัติ"
+                : "ตรวจสลิป";
 
   // เงินรวมที่ทุกซุ้มยิงบาร์โค้ดได้ (ไม่นับจุดรับตั๋วกระดาษ เพราะไม่มีมูลค่า)
   const boothTotal = scanData ? scanData.booths.reduce((s, b) => s + b.amount, 0) : 0;
@@ -1190,10 +1228,12 @@ export default function AdminPage() {
   // หน้าสรุปยอด: ผลรวม = ยอดเงินรวมทั้งหมด (total.amount) + ยอดตั๋วที่ถูกยิงบาร์โค้ด + เงินสดหน้างาน
   const grandTotal = (summary?.total.amount ?? 0) + (scanSum?.amount ?? 0) + (scanSum?.cashAmount ?? 0);
 
-  // รายชื่อที่กรองตามคำค้นหา (ชื่อ / รหัสพนักงาน / แผนก / เบอร์โทร ฯลฯ)
+  // รายชื่อที่กรองตามคำค้นหา (ชื่อ / รหัสพนักงาน / แผนก / เบอร์โทร / username ฯลฯ)
   const q = query.trim();
   const searching = q !== "";
-  const itemRows = items.filter((p) => matches(q, [p.name, p.phone, p.empCode, p.company, p.department, p.ref]));
+  const itemRows = items.filter((p) =>
+    matches(q, [p.name, p.username, p.phone, p.empCode, p.company, p.department, p.ref]),
+  );
   const banRows = banList
     ? banList.filter((b) => matches(q, [b.name, b.username, b.phone, b.empCode, b.company, b.department, b.payment?.ref]))
     : null;
@@ -1202,6 +1242,9 @@ export default function AdminPage() {
     : [];
   const spinRows = spinList
     ? spinList.filter((w) => matches(q, [w.name, w.phone, w.empCode, w.company, w.department, w.code]))
+    : null;
+  const memberRows = memberData
+    ? memberData.members.filter((m) => matches(q, [m.name, m.username, m.phone, m.empCode, m.company, m.department]))
     : null;
 
   // จุดแดงบนเมนู: รอตรวจ = ยังมีรายการค้างอยู่ / อัตโนมัติ + ถูกแบน = มีรายการใหม่เข้ามาหลังจากที่เปิดดูล่าสุด (ไม่นับตอนเปิดดูเมนูนั้นอยู่)
@@ -1236,7 +1279,8 @@ export default function AdminPage() {
   // ปุ่มเมนูรายการ (แถบด้านข้างบนคอมพิวเตอร์ / เมนูเต็มจอบนมือถือ)
   const navItem = (id: Tab, label: string, big: boolean) => {
     const active = tab === id;
-    const count = id === "summary" || id === "scans" || id === "spin" ? null : counts[id];
+    const count =
+      id === "summary" || id === "scans" || id === "spin" || id === "members" ? null : counts[id];
     return (
       <button
         key={id}
@@ -1813,6 +1857,9 @@ export default function AdminPage() {
                 <Avatar key={p.avatarUrl ?? "none"} src={p.avatarUrl} name={p.name} />
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold">{p.name}</p>
+                  {p.username && (
+                    <p className="break-all text-xs font-semibold text-[#4d6652] sm:text-sm">username: @{p.username}</p>
+                  )}
                   <p className="text-xs text-[#4d6652] sm:text-sm">{p.phone}</p>
                   {orgText(p) && <p className="break-words text-[11px] text-[#4d6652] sm:text-xs">{orgText(p)}</p>}
                 </div>
@@ -1984,11 +2031,13 @@ export default function AdminPage() {
                       ? "ประวัติการยิงบาร์โค้ดตั๋วเข้างานและเงินสดหน้างานจากหน้า /ticket แยกตามบัญชีซุ้ม ดูได้ว่าซุ้มไหนยิง/รับเงินสดให้ใคร เวลาไหน และรวมเป็นเงินเท่าไหร่ (แยกเงินยิงบาร์โค้ดกับเงินสด) ตั๋ว 1 ใบยิงผ่านได้ครั้งเดียว ครั้งต่อไปจะขึ้นว่าซ้ำ"
                       : tab === "spin"
                         ? "รายชื่อผู้ที่ถูกรางวัลจากตู้สุ่ม (หน้า /spin) ทุกรอบ เรียงคนที่ได้ล่าสุดขึ้นก่อน อันดับคือลำดับที่ได้รางวัล (คนแรก = อันดับ 1)"
-                        : tab === "bans"
-                          ? "ผู้ซื้อที่ถูกแบนไม่ให้สร้างรายการและส่งสลิป (ระบบแบนเองเมื่ออ่านสลิปได้แต่ไม่ผ่านข้อใดข้อหนึ่ง: ยอดเงิน ผู้รับเงิน วันที่โอน หรือ admin แบนเอง) การ์ดแสดงสลิปและผลตรวจของรายการที่ทำให้ถูกแบน กดปลดแบนได้ก่อนครบเวลา ส่วนการอนุมัติ/ปฏิเสธรายการทำที่เมนู “รอตรวจ”"
-                          : tab === "auto"
-                            ? "รายการที่ระบบอนุมัติให้เองเพราะตรวจสลิปผ่านครบทุกข้อ (ยอดเงิน ผู้รับ วันที่โอน เลขอ้างอิง) และออกตั๋วแล้ว รายการเหล่านี้อยู่ในเมนู “อนุมัติแล้ว” ด้วย"
-                            : "ระบบอ่านรูปสลิปจริงแล้วเทียบกับออเดอร์ ✓ = ตรงกับรายการ (วันที่โอนต้องเป็นวันเดียวกับวันที่สร้างออเดอร์ ไม่ดูเวลา) / ! = ต้องตรวจเอง ดูเครื่องหมายด้านขวาของแต่ละรายการ กดที่รายการเพื่อดูรายละเอียด เทียบ “ยอด” กับรายการเข้าบัญชีก่อนกดอนุมัติ (รหัสออเดอร์อยู่ใน QR ช่อง Additional Data)"}
+                        : tab === "members"
+                          ? "ผู้ที่ลงทะเบียนเข้ามาทั้งหมด แม้ยังไม่เคยซื้อตั๋วหรือยังไม่มีออเดอร์ จำนวนตั๋วนับจากตั๋วที่ออกแล้วจริง (รายการที่อนุมัติแล้วเท่านั้น) รวมตั๋วที่ได้จากแพ็ค Pre-order"
+                          : tab === "bans"
+                            ? "ผู้ซื้อที่ถูกแบนไม่ให้สร้างรายการและส่งสลิป (ระบบแบนเองเมื่ออ่านสลิปได้แต่ไม่ผ่านข้อใดข้อหนึ่ง: ยอดเงิน ผู้รับเงิน วันที่โอน หรือ admin แบนเอง) การ์ดแสดงสลิปและผลตรวจของรายการที่ทำให้ถูกแบน กดปลดแบนได้ก่อนครบเวลา ส่วนการอนุมัติ/ปฏิเสธรายการทำที่เมนู “รอตรวจ”"
+                            : tab === "auto"
+                              ? "รายการที่ระบบอนุมัติให้เองเพราะตรวจสลิปผ่านครบทุกข้อ (ยอดเงิน ผู้รับ วันที่โอน เลขอ้างอิง) และออกตั๋วแล้ว รายการเหล่านี้อยู่ในเมนู “อนุมัติแล้ว” ด้วย"
+                              : "ระบบอ่านรูปสลิปจริงแล้วเทียบกับออเดอร์ ✓ = ตรงกับรายการ (วันที่โอนต้องเป็นวันเดียวกับวันที่สร้างออเดอร์ ไม่ดูเวลา) / ! = ต้องตรวจเอง ดูเครื่องหมายด้านขวาของแต่ละรายการ กดที่รายการเพื่อดูรายละเอียด เทียบ “ยอด” กับรายการเข้าบัญชีก่อนกดอนุมัติ (รหัสออเดอร์อยู่ใน QR ช่อง Additional Data)"}
                 </p>
                 <div className="mt-3 flex gap-2 md:hidden">{controlButtons}</div>
                 {searchBox}
@@ -2172,6 +2221,77 @@ export default function AdminPage() {
 
                     <p className="mt-3 text-[11px] text-[#6b7f6f] sm:text-xs">
                       อัปเดตล่าสุด {fmt(summary.generatedAt)} · รีเฟรชอัตโนมัติทุก 10 วินาที
+                    </p>
+                  </section>
+                )
+              ) : tab === "members" ? (
+                !memberRows ? (
+                  <div className="mt-6 rounded-3xl border border-dashed border-[#b9cba6] bg-white/60 p-8 text-center text-sm text-[#4d6652] sm:text-base">
+                    กำลังโหลดรายชื่อผู้ลงทะเบียน...
+                  </div>
+                ) : memberData && memberData.members.length === 0 ? (
+                  <div className="admin-fade-down mt-6 rounded-3xl border border-dashed border-[#b9cba6] bg-white/60 p-8 text-center text-sm text-[#4d6652] sm:text-base">
+                    ยังไม่มีผู้ลงทะเบียน
+                  </div>
+                ) : memberRows.length === 0 ? (
+                  noMatch
+                ) : (
+                  <section className="mt-5 sm:mt-6">
+                    <p className="text-xs font-semibold text-[#4d6652] sm:text-sm">
+                      ผู้ลงทะเบียนทั้งหมด {num(memberData?.total ?? 0)} คน
+                      {searching ? ` · พบ ${num(memberRows.length)} คน` : ""}
+                    </p>
+                    <ul className="mt-3 divide-y divide-[#e3ecd6] overflow-hidden rounded-3xl border border-[#e3ecd6] bg-white">
+                      {memberRows.map((m) => (
+                        <li
+                          key={m.id}
+                          className="flex min-w-0 items-center gap-3 px-3 py-3 transition-colors hover:bg-[#f8fbf3] sm:gap-4 sm:px-4"
+                        >
+                          <Avatar
+                            key={m.avatarUrl ?? "none"}
+                            src={m.avatarUrl}
+                            name={m.name || m.username}
+                            className="h-11 w-11 text-lg sm:h-12 sm:w-12"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-bold sm:text-base">{m.name || "-"}</p>
+                            <p className="truncate text-xs font-semibold text-[#4d6652] sm:text-sm">
+                              username: {m.username || "-"}
+                            </p>
+                            <p className="truncate text-xs text-[#4d6652] sm:text-sm">
+                              รหัสพนักงาน: {m.empCode ?? "-"}
+                            </p>
+                            <p className="truncate text-xs text-[#4d6652] sm:text-sm">เบอร์โทร: {m.phone || "-"}</p>
+                            <p className="truncate text-xs text-[#4d6652] sm:text-sm">
+                              บริษัท: {m.company ?? "-"}
+                            </p>
+                            <p className="truncate text-xs text-[#4d6652] sm:text-sm">
+                              แผนก/สาขา: {m.department ?? "-"}
+                            </p>
+                            <p className="truncate text-[11px] text-[#6b7f6f] sm:text-xs">
+                              วันที่สมัคร: {fmt(m.createdAt)}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 gap-2 text-center">
+                            <div className="min-w-14 rounded-xl bg-[#f8fbf3] px-2 py-1.5">
+                              <p className="text-[10px] font-semibold text-[#4d6652] sm:text-xs">เข้าซุ้ม</p>
+                              <p className="text-sm font-extrabold sm:text-base">{num(m.boothSets)} ชุด</p>
+                              <p className="text-[10px] text-[#6b7f6f] sm:text-xs">{num(m.boothTickets)} ใบ</p>
+                            </div>
+                            <div className="min-w-14 rounded-xl bg-[#f8fbf3] px-2 py-1.5">
+                              <p className="text-[10px] font-semibold text-[#4d6652] sm:text-xs">Lucky</p>
+                              <p className="text-sm font-extrabold sm:text-base">{num(m.lucky)}</p>
+                              <p className="text-[10px] text-[#6b7f6f] sm:text-xs">ใบ</p>
+                            </div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-3 text-[11px] text-[#6b7f6f] sm:text-xs">
+                      {memberData && memberData.total > memberData.members.length
+                        ? `แสดง ${num(memberData.members.length)} คนล่าสุด · `
+                        : ""}
+                      รีเฟรชอัตโนมัติทุก 10 วินาที
                     </p>
                   </section>
                 )
