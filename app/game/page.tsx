@@ -13,7 +13,6 @@ const TARGET_KEY = "pd-game-target";
 const LEAD_BOOST = 2.5; // ขยายระยะห่างของอันดับ 1 จากอันดับ 2 (เท่าของระยะห่างจริง)
 const LEAD_PAD = 0.04; // ระยะห่างขั้นต่ำที่เพิ่มให้อันดับ 1 (สัดส่วนของถนน) เมื่อยอดนำจริง
 const LEAD_MAX = 0.97; // อันดับ 1 ที่ยังไม่ถึงเส้นชัย ไม่วิ่งเกินจุดนี้ (กันดูเหมือนชนะแล้ว)
-const TEAM_SIZE = 3; // จำนวนซุ้มต่อ 1 คัน
 
 type Gate = "loading" | "ok" | "locked";
 type Booth = { id: string; name: string; amount: number; ids?: string[]; members?: string[] };
@@ -30,36 +29,30 @@ const timeoutSignal = (ms: number): AbortSignal | undefined => {
   return undefined;
 };
 
-// ชื่อทีม
-const TEAM_NAMES = ["สายฟ้าแลบ", "จรวดสีชมพู", "พายุทอร์นาโด", "เสือเหลืองซิ่ง", "นินจาเทอร์โบ", "ลมกรดน้อย", "ดาวตกซิ่งโหด"];
+// ทีม (รถ 1 คัน) กับซุ้มที่ประจำ: ids = id ซุ้มใน BOOTHS (b1-b15)
+// ลำดับในรายการนี้ = idx ของรถ (กำหนดสี/รูปหัว/เลนของรถคันนั้น) ถ้าเปลี่ยน id ซุ้มในไฟล์ BOOTHS ต้องแก้ที่นี่ด้วย
+const TEAM_GROUPS: { name: string; ids: string[] }[] = [
+  { name: "พี่แป้น", ids: ["b7", "b8"] },
+  { name: "พี่ปุ๊ก", ids: ["b13", "b14", "b15"] },
+  { name: "พี่ติ๊", ids: ["b12"] },
+  { name: "พี่ติ๊ก", ids: ["b9", "b10", "b11"] },
+  { name: "พี่หน่อย", ids: ["b3", "b4"] },
+  { name: "พี่ปอนด์", ids: ["b1", "b2"] },
+  { name: "พี่เม่น", ids: ["b5", "b6"] },
+];
 
-// สุ่มจับกลุ่มซุ้ม TEAM_SIZE ซุ้ม (3) ต่อ 1 คัน (สุ่มแบบ seed คงที่ รีเฟรชแล้วกลุ่มเดิม)
+// รวมยอดซุ้มเป็นทีมตาม TEAM_GROUPS (ซุ้มที่ไม่มีในรายการจะถูกข้าม)
 function makeTeams(list: Booth[]): Booth[] {
-  const arr = [...list].sort((a, b) => (a.id < b.id ? -1 : 1));
-  let seed = 20260;
-  const rnd = () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(rnd() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  const groups: Booth[][] = [];
-  for (let i = 0; i < arr.length; i += TEAM_SIZE) groups.push(arr.slice(i, i + TEAM_SIZE));
-  if (groups.length > 1 && groups[groups.length - 1].length === 1) {
-    const last = groups.pop() as Booth[];
-    groups[groups.length - 1].push(...last);
-  }
-  return groups.map((g, i) => ({
-    id: `team-${i}`,
-    name: TEAM_NAMES[i] ?? `ทีม ${i + 1}`,
-    amount: g.reduce((sum, b) => sum + b.amount, 0),
-    ids: g.map((b) => b.id),
-    members: g.map((b) => b.name),
-  }));
+  return TEAM_GROUPS.map((g, i) => {
+    const members = g.ids.map((id) => list.find((b) => b.id === id)).filter((b): b is Booth => b !== undefined);
+    return {
+      id: `team-${i}`,
+      name: g.name,
+      amount: members.reduce((sum, b) => sum + b.amount, 0),
+      ids: g.ids,
+      members: members.map((b) => b.name),
+    };
+  });
 }
 
 // ตัวเลขเงินที่ไล่ขึ้น/ลงนุ่ม ๆ เมื่อค่าเปลี่ยน: เขียนข้อความลง DOM ตรง ๆ ด้วย rAF (ไม่ setState ทุกเฟรม) ลดงานรีเรนเดอร์ตอนรถวิ่งพร้อมกันหลายคัน
@@ -126,7 +119,7 @@ const withoutMoving = (m: Map<string, Anim>, id: string) => {
 //   1) ลบบล็อกนี้ทั้งหมด ตั้งแต่ DEMO START ถึง DEMO END
 //   2) ค้นหาคำว่า "DEMO:" ใน GamePage แล้วทำตามคอมเมนต์ท้ายบรรทัดนั้นให้ครบ (มี 9 จุด)
 // ไม่มีส่วนอื่นของโค้ดที่พึ่งบล็อกนี้ และโหมดนี้ไม่เขียน/ไม่แก้ข้อมูลจริงเลย
-const DEMO_BOOTHS = 21; // จำนวนซุ้มปลอม (จับกลุ่มเป็น 7 ทีม ทีมละ 3 ซุ้ม)
+const DEMO_BOOTHS = 15; // จำนวนซุ้มปลอม (id b1-b15 ตรงกับของจริง จับกลุ่มเป็น 7 ทีมตาม TEAM_GROUPS)
 const DEMO_GOAL = 30000; // เส้นชัยของโหมดทดสอบ (ไม่ใช้ค่าที่ตั้งไว้จริง)
 const DEMO_TICK_MS = 1400; // ทุกกี่ ms ที่สุ่มยอดเพิ่มหนึ่งรอบ (ถี่ + ก้าวเล็ก = ลื่น)
 const DEMO_STAGGER_MS = 700; // กระจายเวลาเริ่มแอนิเมชันของแต่ละซุ้มในรอบเดียวกัน ไม่ให้ทุกคันเริ่มพร้อมกันในเฟรมเดียว (กันกระตุก)
@@ -201,7 +194,7 @@ function useDemoRace() {
 
   const start = useCallback(() => {
     clearAll();
-    const init: Booth[] = Array.from({ length: DEMO_BOOTHS }, (_, i) => ({ id: `demo-${i}`, name: `ซุ้มทดสอบ ${i + 1}`, amount: 0 }));
+    const init: Booth[] = Array.from({ length: DEMO_BOOTHS }, (_, i) => ({ id: `b${i + 1}`, name: `ซุ้มทดสอบ ${i + 1}`, amount: 0 }));
     cur.current = init;
     pace.current = [];
     setBooths(init);
