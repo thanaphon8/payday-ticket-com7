@@ -1376,16 +1376,21 @@ function Chip({ booth, idx, rank, order, elRef }: { booth: Booth; idx: number; r
       style={{
         order,
         willChange: "transform",
-        gap: "0.9cqmin",
-        padding: "0.5cqmin 1.6cqmin 0.5cqmin 0.8cqmin",
-        fontSize: "2.2cqmin",
+        position: "relative",
+        boxSizing: "border-box",
+        flex: "none",
+        width: CHIP_W,
+        height: CHIP_H,
+        gap: "0.7cqmin",
+        padding: "0 1.2cqmin 0 0.7cqmin",
+        fontSize: "2.4cqmin",
         background: COLORS[idx % COLORS.length],
         borderRadius: "999px",
         boxShadow: "0 0.6cqmin 0 rgba(0,0,0,0.35)",
         textShadow: "0 0.25cqmin 0 rgba(0,0,0,0.35)",
       }}
     >
-      <span className="flex shrink-0 items-center justify-center rounded-full font-extrabold" style={{ width: "3.6cqmin", height: "3.6cqmin", background: rank === 1 ? "#ffd54a" : "#ffffff", color: rank === 1 ? "#7a3d00" : "#3b2a63", textShadow: "none" }}>
+      <span className="flex shrink-0 items-center justify-center rounded-full font-extrabold" style={{ width: "3.2cqmin", height: "3.2cqmin", background: rank === 1 ? "#ffd54a" : "#ffffff", color: rank === 1 ? "#7a3d00" : "#3b2a63", textShadow: "none" }}>
         {rank}
       </span>
       {broken ? (
@@ -1398,26 +1403,32 @@ function Chip({ booth, idx, rank, order, elRef }: { booth: Booth; idx: number; r
           draggable={false}
           onError={() => setBroken(true)}
           className="shrink-0 select-none"
-          style={{ width: "4.8cqmin", height: "4.8cqmin", objectFit: "contain" }}
+          style={{ width: "4.4cqmin", height: "4.4cqmin", objectFit: "contain" }}
         />
       )}
-      <span className="flex flex-col leading-tight">
-        <span className="whitespace-nowrap">{booth.name}</span>
-        <span className="whitespace-nowrap font-medium text-white/80" style={{ fontSize: "1.5cqmin" }}>
+      <span className="flex min-w-0 flex-1 flex-col leading-tight">
+        <span className="truncate whitespace-nowrap">{booth.name}</span>
+        <span className="truncate whitespace-nowrap font-medium text-white/80" style={{ fontSize: "1.7cqmin" }}>
           {(booth.members ?? []).join(" + ")}
         </span>
       </span>
-      {/* จองความกว้างตัวเลขไว้ ตัวเลขไล่ขึ้นแล้วป้ายไม่ขยายจนแถวขยับ/ลู่แข่งถูกบีบ */}
-      <span className="whitespace-nowrap font-extrabold text-[#fff3a0]" style={{ fontVariantNumeric: "tabular-nums", display: "inline-block", minWidth: "9ch", textAlign: "right" }}>
+      {/* ป้ายกว้าง/สูงคงที่ ตัวเลขไล่ขึ้นแล้วป้ายไม่ขยายจนแถวขยับ/ลู่แข่งถูกบีบ */}
+      <span className="shrink-0 whitespace-nowrap font-extrabold text-[#fff3a0]" style={{ fontVariantNumeric: "tabular-nums", display: "inline-block", textAlign: "right", fontSize: "2.4cqmin" }}>
         <Money amount={booth.amount} />
       </span>
     </div>
   );
 }
 
-const RANK_ROW = 6; // แถวบนมี 6 ใบ ที่เหลือ (ใบที่ 7) ลงแถวล่าง
+const RANK_ROW = 3; // แถวละ 3 ใบ (3 + 3 + 1)
+const RANK_LINES = Math.ceil(TEAM_GROUPS.length / RANK_ROW); // จำนวนแถวคงที่
+const RANK_GAP = 1; // ระยะห่างระหว่างป้าย (cqmin)
+const CHIP_H_N = 6.4; // ความสูงป้ายคงที่ (cqmin)
+const CHIP_W = `calc((100cqw - 6cqw - ${(RANK_ROW - 1) * RANK_GAP}cqmin) / ${RANK_ROW})`; // ทุกป้ายกว้างเท่ากัน = 1 ช่องจาก RANK_ROW ช่องต่อแถว
+const CHIP_H = `${CHIP_H_N}cqmin`;
+const BOARD_H = `${CHIP_H_N * RANK_LINES + RANK_GAP * (RANK_LINES - 1) + 0.6}cqmin`; // ความสูงแผงคงที่ตามจำนวนแถว (+เงา) อันดับเปลี่ยนแล้วลู่แข่งไม่ถูกบีบ
 
-// แผงอันดับ: ตำแหน่งตายตัว 2 บรรทัด (6 + 1) เมื่ออันดับเปลี่ยน การ์ดจะเลื่อนไปที่ใหม่อย่างนุ่มนวล (FLIP)
+// แผงอันดับ: ตำแหน่งตายตัว 3 บรรทัด (3 + 3 + 1) เมื่ออันดับเปลี่ยน การ์ดจะเลื่อนไปที่ใหม่อย่างนุ่มนวล (FLIP)
 // โหนดใน DOM เรียงคงที่ (ตามคัน) แล้วจัดตำแหน่งด้วย CSS order เพื่อไม่ให้ React ย้ายโหนด (การย้ายโหนดทำให้ transition ถูกตัดและหน้าจอกระพริบ)
 function RankBoard({ items }: { items: { booth: Booth; idx: number; rank: number }[] }) {
   const els = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -1476,11 +1487,13 @@ function RankBoard({ items }: { items: { booth: Booth; idx: number; rank: number
     ));
   const children = [
     ...nodes,
-    ...(items.length > RANK_ROW ? [<div key="rank-break" aria-hidden className="basis-full" style={{ order: RANK_ROW * 2 - 1, height: 0, margin: "-0.5cqmin 0" }} />] : []),
+    ...Array.from({ length: Math.max(0, Math.ceil(items.length / RANK_ROW) - 1) }, (_, k) => (
+      <div key={`rank-break-${k}`} aria-hidden className="basis-full" style={{ order: (k + 1) * RANK_ROW * 2 - 1, height: 0, margin: `-${RANK_GAP / 2}cqmin 0` }} />
+    )),
   ];
 
   return (
-    <div className="relative flex shrink-0 flex-wrap items-center justify-center" style={{ gap: "1cqmin", padding: "0 3cqw" }}>
+    <div className="relative flex shrink-0 flex-wrap content-start justify-center" style={{ gap: `${RANK_GAP}cqmin`, padding: "0 3cqw 0.6cqmin", boxSizing: "border-box", height: BOARD_H, minHeight: BOARD_H, maxHeight: BOARD_H, overflow: "visible" }}>
       {children}
     </div>
   );
