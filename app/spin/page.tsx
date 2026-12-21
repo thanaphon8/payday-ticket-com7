@@ -502,10 +502,13 @@ export default function SpinPage() {
       queueRef.current = queueRef.current.filter((c) => alive.has(c));
 
       // ตั๋วที่ไม่เคยเห็นมาก่อน = ตั๋วใหม่ (admin เพิ่งอนุมัติ) → โชว์ป้าย +N + เข้าคิวหล่นลงโหลเป็นชุด ๆ
-      const fresh = data.pool.filter((p) => !knownRef.current.has(p.code));
+            // ตั๋วเกินที่ API ส่งมา: ใบที่ไม่รู้จักและอยู่ก่อนใบที่รู้จักใบแรก คือใบเก่าที่เลื่อนเข้ามาแทน ไม่นับเป็นใบใหม่
+      const firstKnown =
+        data.total > data.pool.length ? data.pool.findIndex((p) => knownRef.current.has(p.code)) : 0;
+      const fresh = data.pool.slice(Math.max(0, firstKnown)).filter((p) => !knownRef.current.has(p.code));
+      data.pool.forEach((p) => knownRef.current.add(p.code));
       const queued: string[] = [];
       if (fresh.length > 0) {
-        fresh.forEach((p) => knownRef.current.add(p.code));
         // คิวเฉพาะ SHOW_MAX ใบล่าสุด (ใบที่เหลือเก่ากว่าที่โหลวาดอยู่แล้ว แสดงเลยไม่เล่นแอนิเมชัน)
         fresh.slice(-SHOW_MAX).forEach((p) => queued.push(p.code));
         queueRef.current.push(...queued);
@@ -1164,8 +1167,9 @@ export default function SpinPage() {
   return (
     <div className={`${shell} pd-room flex flex-col lg:h-screen lg:overflow-hidden`}>
       <style>{`
+        /* ตั๋วหล่นลงโหล (เหมือนหน้า display): ตกจากเหนือโหลโดยใช้หน่วย cqw อิงความกว้างโหล */
         @keyframes pdDrop {
-          0% { transform: translateY(-460px) rotate(calc(var(--rot) - 140deg)); opacity: 0; }
+          0% { transform: translateY(-100cqw) rotate(calc(var(--rot) - 140deg)); opacity: 0; }
           12% { opacity: 1; }
           100% { transform: translateY(0) rotate(var(--rot)); opacity: 1; }
         }
