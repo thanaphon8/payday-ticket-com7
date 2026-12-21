@@ -111,6 +111,22 @@ type Gate = "loading" | "ok" | "locked";
 const fmt = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("th-TH", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "-";
 
+const avatarSrc = (w: Winner) =>
+  w.userId && w.avatarAt ? `/api/avatar/${w.userId}?v=${encodeURIComponent(w.avatarAt)}` : "";
+
+// โหลดรูปผู้ถูกรางวัลไว้ก่อนการ์ดโผล่
+const avatarCache = new Map<string, HTMLImageElement>();
+function preloadAvatars(list: Winner[]) {
+  for (const w of list) {
+    const src = avatarSrc(w);
+    if (!src || avatarCache.has(src)) continue;
+    const img = new Image();
+    img.onerror = () => avatarCache.delete(src);
+    img.src = src;
+    avatarCache.set(src, img);
+  }
+}
+
 // เทียบข้อมูลที่ poll มากับของเดิม: ไม่เปลี่ยน = ไม่ setState (กันวาดรายชื่อ/โหลใหม่ทุก 3 วินาทีโดยไม่จำเป็น)
 function sameWinners(a: Winner[], b: Winner[]) {
   if (a.length !== b.length) return false;
@@ -127,9 +143,9 @@ function samePool(a: PoolTicket[], b: PoolTicket[]) {
 
 // รูปโปรไฟล์ผู้ถูกรางวัล: มีรูปแสดงรูป / ไม่มีหรือโหลดไม่ได้ แสดงตัวอักษรแรกของชื่อ
 // className = ขนาด + ขนาดตัวอักษร + ring
-function WinnerAvatar({ w, className }: { w: Winner; className: string }) {
+function WinnerAvatar({ w, className, eager }: { w: Winner; className: string; eager?: boolean }) {
   const [failed, setFailed] = useState(false);
-  const src = w.userId && w.avatarAt ? `/api/avatar/${w.userId}?v=${encodeURIComponent(w.avatarAt)}` : "";
+  const src = avatarSrc(w);
 
   useEffect(() => {
     setFailed(false);
@@ -142,7 +158,7 @@ function WinnerAvatar({ w, className }: { w: Winner; className: string }) {
         src={src}
         alt=""
         aria-hidden
-        loading="lazy"
+        loading={eager ? "eager" : "lazy"}
         decoding="async"
         onError={() => setFailed(true)}
         className={`block flex-none rounded-full bg-[#2a2a2a] object-cover ${className}`}
@@ -1030,6 +1046,7 @@ export default function SpinPage() {
     // เซิร์ฟเวอร์ส่ง winners (หลายคน) มา / เผื่อเวอร์ชันเก่าส่ง winner คนเดียว
     const list: Winner[] = Array.isArray(data.winners) && data.winners.length > 0 ? data.winners : [data.winner as Winner];
     const w = list[0];
+    preloadAvatars(list);
     // รหัสต่ำกว่า EMP_LEN หลัก: เติม x ด้านหน้า (เลขชิดขวา) เช่น 12345 → xx12345
     const shownCode = String(w.empCode ?? "")
       .slice(-EMP_LEN)
@@ -2540,7 +2557,7 @@ export default function SpinPage() {
                   </span>
                   <div className="flex h-full items-center gap-[3cqw] px-[4cqw]">
                     <WinnerAvatar
-                      w={b}
+                      eager w={b}
                       className="h-[min(62cqh,34cqw)] w-[min(62cqh,34cqw)] text-[length:min(30cqh,16cqw)] ring-2 ring-white/80"
                     />
                     <div className="min-w-0 flex-1 text-left">
@@ -2576,7 +2593,7 @@ export default function SpinPage() {
                   </span>
                   <p className="text-center text-xs font-extrabold tracking-widest text-[#7a4b00]">ผู้ถูกรางวัล</p>
                   <div className="mt-2 flex items-center gap-4">
-                    <WinnerAvatar w={b} className="h-20 w-20 flex-none text-4xl ring-4 ring-white/80 sm:h-24 sm:w-24 sm:text-5xl" />
+                    <WinnerAvatar eager w={b} className="h-20 w-20 flex-none text-4xl ring-4 ring-white/80 sm:h-24 sm:w-24 sm:text-5xl" />
                     <div className="min-w-0 flex-1 text-left">
                       <p className="break-words text-xl font-extrabold leading-tight text-[#5a3500] sm:text-2xl">{b.name}</p>
                       {(b.company || b.department) && (
@@ -2642,7 +2659,7 @@ export default function SpinPage() {
                 </p>
                 <div className="mt-4 flex items-center gap-5 sm:gap-7">
                   <WinnerAvatar
-                    w={winner}
+                    eager w={winner}
                     className="h-24 w-24 text-5xl ring-4 ring-white/80 sm:h-36 sm:w-36 sm:text-7xl"
                   />
                   <div className="min-w-0 flex-1 text-left">
