@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { Prompt } from "next/font/google";
 
 const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600", "700", "800"] });
@@ -8,6 +8,7 @@ const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600
 // ต้องตรงกับ EMP_CODE_LENGTH ใน lib/tickets.ts (จำนวนหลักสูงสุด / รหัสสั้นกว่านี้ช่องหน้าแสดง x)
 const EMP_LEN = 7;
 const SHOW_MAX = 120; // จำนวนตั๋วสูงสุดที่วาดหล่นในโหล (ตัวเลข "เหลือ ... ใบ" นับจริงทั้งหมด)
+const WINNERS_SHOW_MAX = 50; // รายชื่อผู้ถูกรางวัลที่วาดสูงสุดกี่คน (ตัวเลขรวมนับจริงทั้งหมด / ต้องตรงกับ WINNERS_SHOW_MAX ใน app/api/spin/route.ts)
 const FALL_BATCH = 10; // ตั๋วใหม่หล่นชุดละกี่ใบ (เหมือนหน้า display)
 const FALL_BATCH_MS = 1000; // เว้นระยะระหว่างชุดกี่ ms
 const FALL_STAGGER = 0.08; // หน่วงตั๋วใหม่แต่ละใบห่างกันกี่วินาที
@@ -103,11 +104,26 @@ type Winner = {
   userId: string | null; // ไอดีผู้ใช้ ใช้ดึงรูปโปรไฟล์จาก /api/avatar/[id]
   avatarAt: string | null; // เวลาที่อัปโหลดรูปโปรไฟล์ (null = ไม่มีรูป)
 };
+type SpinData = { total: number; winnersTotal?: number; pool: PoolTicket[]; winners: Winner[] };
 // เข้าด้วยรหัสผ่าน admin อย่างเดียว (ไม่ต้อง login บัญชีผู้ใช้) ใช้ cookie ปลดล็อกเดียวกับหน้า /admin
 type Gate = "loading" | "ok" | "locked";
 
 const fmt = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("th-TH", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "-";
+
+// เทียบข้อมูลที่ poll มากับของเดิม: ไม่เปลี่ยน = ไม่ setState (กันวาดรายชื่อ/โหลใหม่ทุก 3 วินาทีโดยไม่จำเป็น)
+function sameWinners(a: Winner[], b: Winner[]) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].code !== b[i].code || a[i].avatarAt !== b[i].avatarAt || a[i].name !== b[i].name) return false;
+  }
+  return true;
+}
+function samePool(a: PoolTicket[], b: PoolTicket[]) {
+  if (a.length !== b.length) return false;
+  if (a.length === 0) return true;
+  return a[0].code === b[0].code && a[a.length - 1].code === b[b.length - 1].code;
+}
 
 // รูปโปรไฟล์ผู้ถูกรางวัล: มีรูปแสดงรูป / ไม่มีหรือโหลดไม่ได้ แสดงตัวอักษรแรกของชื่อ
 // className = ขนาด + ขนาดตัวอักษร + ring
@@ -126,6 +142,8 @@ function WinnerAvatar({ w, className }: { w: Winner; className: string }) {
         src={src}
         alt=""
         aria-hidden
+        loading="lazy"
+        decoding="async"
         onError={() => setFailed(true)}
         className={`block flex-none rounded-full bg-[#2a2a2a] object-cover ${className}`}
       />
@@ -140,6 +158,46 @@ function WinnerAvatar({ w, className }: { w: Winner; className: string }) {
     </span>
   );
 }
+
+// รายชื่อผู้ถูกรางวัล (memo: วาดใหม่เฉพาะตอนข้อมูลเปลี่ยนจริง ไม่วาดใหม่ตามเลขหมุน/เครื่องสั่น)
+const WinnerRows = memo(function WinnerRows({
+  winners,
+  total,
+  hiddenCodes,
+  popCodes,
+}: {
+  winners: Winner[];
+  total: number;
+  hiddenCodes: string[];
+  popCodes: string[];
+}) {
+  return (
+    <ul className="pd-noscroll pd-gold-list mt-3 max-h-[28rem] min-h-0 flex-1 divide-y divide-[#ffd54a]/25 overflow-y-auto rounded-2xl border-2 border-[#d9a516] shadow-[0_5px_0_#4a2c00] lg:max-h-none">
+      {winners.map((w, i) => (
+        <li
+          key={w.code}
+          className={`flex items-center gap-3 px-4 py-3 ${
+            hiddenCodes.includes(w.code) ? "invisible" : popCodes.includes(w.code) ? "pd-row-pop" : ""
+          }`}
+        >
+          <WinnerAvatar w={w} className="h-12 w-12 text-xl ring-2 ring-[#ffd54a]/70" />
+          <div className="min-w-0 flex-1">
+            <p className="pd-gold-text truncate text-sm font-extrabold">
+              {total - i}. {w.name}
+            </p>
+            {(w.company || w.department) && (
+              <p className="pd-gold-text-sub truncate text-xs font-semibold">
+                {[w.company, w.department].filter(Boolean).join(" · ")}
+              </p>
+            )}
+            <p className="pd-gold-text-sub font-mono text-xs font-semibold">รหัส {w.empCode}</p>
+          </div>
+          <p className="pd-gold-text-sub shrink-0 text-xs font-semibold">{fmt(w.wonAt)}</p>
+        </li>
+      ))}
+    </ul>
+  );
+});
 
 // โลโก้ (className = ตำแหน่ง) ไม่มีเทป ไม่เอียง
 function Logo({ className, imgClassName }: { className: string; imgClassName: string }) {
@@ -374,7 +432,8 @@ export default function SpinPage() {
   const [pool, setPool] = useState<PoolTicket[]>([]);
   const [waiting, setWaiting] = useState<Set<string>>(() => new Set()); // ตั๋วใหม่ที่รอคิวหล่น (ยังไม่วาดในโหล)
   const [total, setTotal] = useState(0);
-  const [winners, setWinners] = useState<Winner[]>([]);
+  const [winners, setWinners] = useState<Winner[]>([]); // ผู้ถูกรางวัลล่าสุดไม่เกิน WINNERS_SHOW_MAX คน
+  const [winnersTotal, setWinnersTotal] = useState(0); // จำนวนผู้ถูกรางวัลทั้งหมดจริง
   const [toast, setToast] = useState<{ n: number; id: number; out: boolean } | null>(null); // ป้าย "+N ใบใหม่" (out = กำลังจางหาย)
   const [digits, setDigits] = useState<string[]>(Array(EMP_LEN).fill("-"));
   const [stopped, setStopped] = useState<boolean[]>(Array(EMP_LEN).fill(false));
@@ -469,7 +528,7 @@ export default function SpinPage() {
       // ยังไม่กรอกรหัส admin (หรือหมดอายุ 12 ชั่วโมง) → หน้ากรอกรหัส
       if (res.status === 401 || res.status === 403) return setGate("locked");
       if (!res.ok) return setNote("โหลดข้อมูลไม่ได้ ลองใหม่อีกครั้ง");
-      const data = (await res.json()) as { total: number; pool: PoolTicket[]; winners: Winner[] };
+      const data = (await res.json()) as SpinData;
       setGate("ok");
       setNote("");
       if (initialRef.current === null) {
@@ -479,6 +538,7 @@ export default function SpinPage() {
       setPool(data.pool);
       setTotal(data.total);
       setWinners(data.winners);
+      setWinnersTotal(Number(data.winnersTotal ?? data.winners.length));
     } catch {
       setNote("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง");
     }
@@ -494,7 +554,7 @@ export default function SpinPage() {
         return;
       }
       if (!res.ok) return;
-      const data = (await res.json()) as { total: number; pool: PoolTicket[]; winners: Winner[] };
+      const data = (await res.json()) as SpinData;
       if (spinningRef.current || seq !== seqRef.current) return;
 
       // ตั๋วที่ไม่มีใน pool แล้ว (ถูกรางวัล/ถูกลบ) ออกจากคิวรอหล่น
@@ -502,7 +562,7 @@ export default function SpinPage() {
       queueRef.current = queueRef.current.filter((c) => alive.has(c));
 
       // ตั๋วที่ไม่เคยเห็นมาก่อน = ตั๋วใหม่ (admin เพิ่งอนุมัติ) → โชว์ป้าย +N + เข้าคิวหล่นลงโหลเป็นชุด ๆ
-            // ตั๋วเกินที่ API ส่งมา: ใบที่ไม่รู้จักและอยู่ก่อนใบที่รู้จักใบแรก คือใบเก่าที่เลื่อนเข้ามาแทน ไม่นับเป็นใบใหม่
+      // ตั๋วเกินที่ API ส่งมา: ใบที่ไม่รู้จักและอยู่ก่อนใบที่รู้จักใบแรก คือใบเก่าที่เลื่อนเข้ามาแทน ไม่นับเป็นใบใหม่
       const firstKnown =
         data.total > data.pool.length ? data.pool.findIndex((p) => knownRef.current.has(p.code)) : 0;
       const fresh = data.pool.slice(Math.max(0, firstKnown)).filter((p) => !knownRef.current.has(p.code));
@@ -514,6 +574,8 @@ export default function SpinPage() {
         queueRef.current.push(...queued);
       }
       setWaiting((prev) => {
+        // ไม่มีอะไรเปลี่ยน = คืนค่าเดิม (ไม่ให้วาดใหม่)
+        if (queued.length === 0 && [...prev].every((c) => alive.has(c))) return prev;
         const next = new Set<string>();
         prev.forEach((c) => {
           if (alive.has(c)) next.add(c);
@@ -521,9 +583,11 @@ export default function SpinPage() {
         queued.forEach((c) => next.add(c));
         return next;
       });
-      setPool(data.pool);
+      // ข้อมูลเหมือนเดิม = ไม่ setState (poll ทุก 3 วินาทีจะไม่ทำให้หน้าวาดใหม่โดยไม่จำเป็น)
+      setPool((prev) => (samePool(prev, data.pool) ? prev : data.pool));
       setTotal(data.total);
-      setWinners(data.winners);
+      setWinners((prev) => (sameWinners(prev, data.winners) ? prev : data.winners));
+      setWinnersTotal(Number(data.winnersTotal ?? data.winners.length));
       if (fresh.length > 0) {
         startQueue();
         showToast(fresh.length);
@@ -850,7 +914,8 @@ export default function SpinPage() {
     setPopCodes([]);
     setPool((p) => p.filter((t) => !ws.some((x) => x.code === t.code))); // ตัดตั๋วที่ถูกออกจากโหล
     setTotal(remaining);
-    setWinners((prev) => [...[...ws].reverse(), ...prev]); // รายชื่อเรียงใหม่สุดก่อน (คนที่สุ่มได้ทีหลังอยู่บน)
+    setWinners((prev) => [...[...ws].reverse(), ...prev].slice(0, WINNERS_SHOW_MAX)); // รายชื่อเรียงใหม่สุดก่อน (คนที่สุ่มได้ทีหลังอยู่บน) เก็บแค่ล่าสุด WINNERS_SHOW_MAX คน
+    setWinnersTotal((n) => n + ws.length);
     setWinnerClosing(false);
     celebrate(); // ระเบิด + พลุ + กระดาษทอง ค้างอยู่จนกว่าจะกดปิดการ์ด (closeWinner)
     playVictory(); // เสียงประกาศผู้ถูกรางวัล (victory.mp3)
@@ -1877,7 +1942,7 @@ export default function SpinPage() {
 
         <div className="mt-3 grid flex-1 gap-5 lg:min-h-0 lg:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)] lg:gap-6">
           {/* ===== คอลัมน์ซ้าย: ตู้ slot ทรงสูง + คันโยกข้าง (ไม่เลื่อน) ===== */}
-          <div className="pd-noscroll relative z-20 flex min-w-0 flex-col pb-10 pl-16 pt-10 sm:pl-16 sm:pt-16 lg:min-h-0 lg:overflow-visible lg:pb-16 lg:pl-28 lg:pr-2 lg:pt-24">
+                    <div className="pd-noscroll relative z-40 flex min-w-0 flex-col pb-10 pl-16 pt-10 sm:pl-16 sm:pt-16 lg:min-h-0 lg:overflow-visible lg:pb-16 lg:pl-28 lg:pr-2 lg:pt-24">
             <div
               ref={rowRef}
               className="mx-auto flex w-full max-w-[58rem] items-center justify-center md:pr-1"
@@ -2305,13 +2370,13 @@ export default function SpinPage() {
           </div>
 
           {/* ===== คอลัมน์ขวา: โหลตั๋ว + ประวัติ (หรี่ลงตอนสุ่ม ให้ตู้เด่นขึ้น) ===== */}
-          <div
-            className="flex min-w-0 flex-col gap-6 lg:min-h-0"
-            style={{
-              filter: zoom ? "brightness(0.35)" : "none",
-              transition: `filter ${stageMs}ms ease-in-out`,
-            }}
-          >
+          <div className="relative flex min-w-0 flex-col gap-6 lg:min-h-0">
+            {/* แผ่นดำโปร่งใสหรี่คอลัมน์ตอนสุ่ม (แทน filter: brightness ซึ่งหนักเมื่อมีรายชื่อเยอะ — เปลี่ยนแค่ opacity) */}
+            <div
+              aria-hidden
+              className="pointer-events-none absolute -inset-4 z-30 rounded-3xl bg-black"
+              style={{ opacity: zoom ? 0.65 : 0, transition: `opacity ${stageMs}ms ease-in-out`, willChange: "opacity" }}
+            />
             {/* ===== โหลตั๋ว ===== */}
             <section aria-label="โหลตั๋ว Lucky Draw" className="flex flex-none flex-col items-center">
               <div className="pd-gold h-4 w-40 rounded-t-xl sm:w-52" />
@@ -2418,36 +2483,20 @@ export default function SpinPage() {
 
             {/* ===== ประวัติผู้ถูกรางวัล ===== */}
             <section ref={winnerListRef} aria-label="ผู้ถูกรางวัลแล้ว" className="flex min-h-0 flex-1 flex-col">
-              <h2 className="flex-none text-lg font-bold">ผู้ถูกรางวัลแล้ว ({winners.length})</h2>
+              <h2 className="flex-none text-lg font-bold">ผู้ถูกรางวัลแล้ว ({winnersTotal})</h2>
               {winners.length === 0 ? (
                 <p className="mt-3 rounded-2xl border border-dashed border-white/20 p-5 text-center text-sm text-white/50">
                   ยังไม่มีผู้ถูกรางวัล
                 </p>
               ) : (
-                <ul className="pd-noscroll pd-gold-list mt-3 max-h-[28rem] min-h-0 flex-1 divide-y divide-[#ffd54a]/25 overflow-y-auto rounded-2xl border-2 border-[#d9a516] shadow-[0_5px_0_#4a2c00] lg:max-h-none">
-                  {winners.map((w, i) => (
-                    <li
-                      key={w.code}
-                      className={`flex items-center gap-3 px-4 py-3 ${
-                        hiddenCodes.includes(w.code) ? "invisible" : popCodes.includes(w.code) ? "pd-row-pop" : ""
-                      }`}
-                    >
-                      <WinnerAvatar w={w} className="h-12 w-12 text-xl ring-2 ring-[#ffd54a]/70" />
-                      <div className="min-w-0 flex-1">
-                        <p className="pd-gold-text truncate text-sm font-extrabold">
-                          {winners.length - i}. {w.name}
-                        </p>
-                        {(w.company || w.department) && (
-                          <p className="pd-gold-text-sub truncate text-xs font-semibold">
-                            {[w.company, w.department].filter(Boolean).join(" · ")}
-                          </p>
-                        )}
-                        <p className="pd-gold-text-sub font-mono text-xs font-semibold">รหัส {w.empCode}</p>
-                      </div>
-                      <p className="pd-gold-text-sub shrink-0 text-xs font-semibold">{fmt(w.wonAt)}</p>
-                    </li>
-                  ))}
-                </ul>
+                <>
+                  <WinnerRows winners={winners} total={winnersTotal} hiddenCodes={hiddenCodes} popCodes={popCodes} />
+                  {winnersTotal > winners.length && (
+                    <p className="flex-none pt-2 text-center text-xs text-white/50">
+                      แสดงล่าสุด {winners.length} จาก {winnersTotal} คน
+                    </p>
+                  )}
+                </>
               )}
             </section>
           </div>
