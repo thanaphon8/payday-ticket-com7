@@ -179,8 +179,7 @@ function tone(ok: boolean, paper = false) {
 }
 
 // ===== ตัวการ์ตูน (หัว + รถ) ประจำซุ้ม: ใช้ชุดเดียวกับหน้า app/game/page.tsx =====
-// ต้องคงค่า/อัลกอริทึมให้ตรงกับหน้า game (TEAM_SIZE, seed, COLORS, ANIMALS, headSrc, CAR_KINDS) ไม่งั้นรูปจะไม่ตรงกัน
-const TEAM_SIZE = 3; // จำนวนซุ้มต่อ 1 คัน
+// ต้องคงค่าให้ตรงกับหน้า game (TEAM_GROUPS, COLORS, ANIMALS, headSrc, CAR_KINDS) ไม่งั้นรูปจะไม่ตรงกัน
 const COLORS = ["#d7132a", "#1fb6ff", "#ffc107", "#2ecc71", "#a46bff", "#ff8a1f", "#ff6fb5", "#f15bb5", "#5c7cfa", "#e5484d"];
 const ANIMALS = ["🐻", "🐱", "🐰", "🐶", "🐼", "🦊", "🐸", "🐯", "🐷", "🐵", "🐨", "🦁"];
 const HEAD_COUNT = 7; // รูปหัว public/img/h1.PNG - h7.PNG
@@ -190,31 +189,19 @@ const headSrc = (idx: number) => {
   return `/img/h${n}.${n === 2 ? "png" : "PNG"}`; // h2 เป็นนามสกุลตัวเล็ก (h2.png) ที่เหลือเป็น .PNG
 };
 
-// สุ่มจับกลุ่มซุ้ม 3 ซุ้มต่อ 1 คัน (seed คงที่ เหมือน makeTeams ในหน้า game)
-function teamGroups(ids: string[]): string[][] {
-  const arr = [...ids].sort((a, b) => (a < b ? -1 : 1));
-  let seed = 20260;
-  const rnd = () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(rnd() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  const groups: string[][] = [];
-  for (let i = 0; i < arr.length; i += TEAM_SIZE) groups.push(arr.slice(i, i + TEAM_SIZE));
-  if (groups.length > 1 && groups[groups.length - 1].length === 1) {
-    const last = groups.pop() as string[];
-    groups[groups.length - 1].push(...last);
-  }
-  return groups;
-}
+// รถ 1 คันกับซุ้มที่ประจำ (ลำดับ = idx ของรถ) ต้องตรงกับ TEAM_GROUPS ในหน้า game
+const TEAM_GROUPS: string[][] = [
+  ["b7", "b8"], // พี่แป้น
+  ["b13", "b14", "b15"], // พี่ปุ๊ก
+  ["b12"], // พี่ติ๊
+  ["b9", "b10", "b11"], // พี่ติ๊ก
+  ["b3", "b4"], // พี่หน่อย
+  ["b1", "b2"], // พี่ปอนด์
+  ["b5", "b6"], // พี่เม่น
+];
 
 // ลำดับคัน (idx) ของซุ้มนี้ในหน้า game (-1 = ไม่พบ)
-const teamIndexOf = (boothId: string, ids: string[]) => teamGroups(ids).findIndex((g) => g.includes(boothId));
+const teamIndexOf = (boothId: string) => TEAM_GROUPS.findIndex((g) => g.includes(boothId));
 
 type CarKind = "ferrari" | "porsche" | "mclaren" | "m4" | "benz" | "lambo";
 const CAR_KINDS: CarKind[] = ["ferrari", "porsche", "mclaren", "m4", "benz", "lambo"];
@@ -796,7 +783,6 @@ export default function TicketScanPage() {
   const [manual, setManual] = useState("");
   const [view, setView] = useState<{ wide: boolean; rot: 0 | 90 | -90 }>({ wide: false, rot: 0 }); // wide = เลย์เอาต์ 2 คอลัมน์ / rot = มุมที่มือถือหันแนวนอน (ใช้หมุนหน้ากลับให้เป็นแนวตั้ง)
   const [menuOpen, setMenuOpen] = useState(false); // เมนู 3 ขีด (ออกจากระบบ)
-  const [boothIds, setBoothIds] = useState<string[]>([]); // id ซุ้มที่ร่วมแข่งทั้งหมด (ไว้หาว่าซุ้มนี้อยู่คันไหนในหน้า game)
 
   // ประวัติ + ยอดรวม (เก็บที่เซิร์ฟเวอร์ตามซุ้ม ทุกเครื่องเห็นเหมือนกัน)
   const [history, setHistory] = useState<HistoryRow[]>([]);
@@ -845,9 +831,8 @@ export default function TicketScanPage() {
   useEffect(() => {
     fetch("/api/ticket/login", { cache: "no-store" })
       .then((r) => r.json())
-      .then((d: { unlocked?: boolean; booth?: BoothInfo | null; boothIds?: string[] }) => {
+      .then((d: { unlocked?: boolean; booth?: BoothInfo | null }) => {
         setBooth(d.booth ?? null);
-        setBoothIds(Array.isArray(d.boothIds) ? d.boothIds : []);
         setGate(d.unlocked ? "ok" : "locked");
       })
       .catch(() => setGate("locked"));
@@ -1489,7 +1474,6 @@ export default function TicketScanPage() {
       else {
         setPw("");
         setBooth((data.booth as BoothInfo | undefined) ?? null);
-        setBoothIds(Array.isArray(data.boothIds) ? (data.boothIds as string[]) : []);
         setOkCount(0);
         setOkAmount(0);
         setCashCount(0);
@@ -1530,7 +1514,6 @@ export default function TicketScanPage() {
     setCamOn(true);
     setMenuOpen(false);
     setBooth(null);
-    setBoothIds([]);
     setUser("");
     setGate("locked");
   }
@@ -1625,7 +1608,7 @@ export default function TicketScanPage() {
 
   const meta = result ? META[result.result] : null;
   const isPaperBooth = booth?.kind === "paper";
-  const teamIdx = booth && !isPaperBooth ? teamIndexOf(booth.id, boothIds) : -1; // คันของซุ้มนี้ในหน้า game
+  const teamIdx = booth && !isPaperBooth ? teamIndexOf(booth.id) : -1; // คันของซุ้มนี้ในหน้า game
   const celebrate =
     teamIdx >= 0 ? (
       <BoothMascot idx={teamIdx} scale={2.2} />
