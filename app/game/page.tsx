@@ -5,32 +5,28 @@ import { Prompt } from "next/font/google";
 
 const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600", "700", "800"] });
 
-const POLL_MS = 5000; // ดึงยอดสดทุกกี่ ms
+const POLL_MS = 5000;
 const FETCH_TIMEOUT_MS = 10000;
-const MOVE_MS = 2600; // รถ "เคลื่อนที่" (เล่นแอนิเมชันตอนวิ่ง) นานกี่ ms หลังยอดเพิ่ม
-const FIRE_FADE_MS = 1800; // ค้างไฟไว้กี่ ms หลังดับ (ให้เล่นแอนิเมชันหรี่ไฟจบก่อนค่อยถอดออกจาก DOM)
-const TARGET_KEY = "pd-game-target";
-const LEAD_BOOST = 2.5; // ขยายระยะห่างของอันดับ 1 จากอันดับ 2 (เท่าของระยะห่างจริง)
-const LEAD_PAD = 0.04; // ระยะห่างขั้นต่ำที่เพิ่มให้อันดับ 1 (สัดส่วนของถนน) เมื่อยอดนำจริง
-const LEAD_MAX = 0.97; // อันดับ 1 ที่ยังไม่ถึงเส้นชัย ไม่วิ่งเกินจุดนี้ (กันดูเหมือนชนะแล้ว)
+const MOVE_MS = 2600;
+const FIRE_FADE_MS = 1800;
+const BASE_GOAL = 30000;
+const BASE_P = 0.8;
+const LEAD_BOOST = 0.5;
+const LEAD_PAD = 0.05;
 
 type Gate = "loading" | "ok" | "locked";
 type Booth = { id: string; name: string; amount: number; ids?: string[]; members?: string[] };
 
 const COLORS = ["#d7132a", "#1fb6ff", "#ffc107", "#2ecc71", "#a46bff", "#ff8a1f", "#ff6fb5", "#f15bb5", "#5c7cfa", "#e5484d"];
 const ANIMALS = ["🐻", "🐱", "🐰", "🐶", "🐼", "🦊", "🐸", "🐯", "🐷", "🐵", "🐨", "🦁"];
-const CONFETTI = ["🎉", "⭐", "✨", "🎊", "🍀", "💛"];
 
 const baht = (n: number) => n.toLocaleString("th-TH");
 
-// AbortSignal.timeout ไม่มีในเบราว์เซอร์รุ่นเก่า (Safari < 16 ฯลฯ) ถ้าไม่มีก็ไม่ตั้ง timeout แทนที่จะพังทั้งหน้า
 const timeoutSignal = (ms: number): AbortSignal | undefined => {
   if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") return AbortSignal.timeout(ms);
   return undefined;
 };
 
-// ทีม (รถ 1 คัน) กับซุ้มที่ประจำ: ids = id ซุ้มใน BOOTHS (b1-b15)
-// ลำดับในรายการนี้ = idx ของรถ (กำหนดสี/รูปหัว/เลนของรถคันนั้น) ถ้าเปลี่ยน id ซุ้มในไฟล์ BOOTHS ต้องแก้ที่นี่ด้วย
 const TEAM_GROUPS: { name: string; ids: string[] }[] = [
   { name: "พี่แป้น", ids: ["b7", "b8"] },
   { name: "พี่ปุ๊ก", ids: ["b13", "b14", "b15"] },
@@ -41,7 +37,6 @@ const TEAM_GROUPS: { name: string; ids: string[] }[] = [
   { name: "พี่เม่น", ids: ["b5", "b6"] },
 ];
 
-// รวมยอดซุ้มเป็นทีมตาม TEAM_GROUPS (ซุ้มที่ไม่มีในรายการจะถูกข้าม)
 function makeTeams(list: Booth[]): Booth[] {
   return TEAM_GROUPS.map((g, i) => {
     const members = g.ids.map((id) => list.find((b) => b.id === id)).filter((b): b is Booth => b !== undefined);
@@ -55,7 +50,6 @@ function makeTeams(list: Booth[]): Booth[] {
   });
 }
 
-// ตัวเลขเงินที่ไล่ขึ้น/ลงนุ่ม ๆ เมื่อค่าเปลี่ยน: เขียนข้อความลง DOM ตรง ๆ ด้วย rAF (ไม่ setState ทุกเฟรม) ลดงานรีเรนเดอร์ตอนรถวิ่งพร้อมกันหลายคัน
 const COUNT_MS = 1400;
 function Money({ amount }: { amount: number }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -83,12 +77,10 @@ function Money({ amount }: { amount: number }) {
   return <span ref={ref}>฿{baht(0)}</span>;
 }
 
-// แอนิเมชันตอนรถเคลื่อนที่ สุ่ม 1 แบบใหม่ทุกครั้งที่ยอดเพิ่ม (รถวิ่งอยู่แล้วก็สุ่มใหม่):
-// เลื่อนธรรมดา / ตัวรถเด้ง / ล้อหมุนเร็ว / ควันท้ายรถ / ยกล้อ + ล้อติดไฟ
 const MOVE_STYLES = ["plain", "bounce", "spin", "smoke", "fire"] as const;
 type MoveStyle = (typeof MOVE_STYLES)[number];
-type Anim = { style: MoveStyle; n: number }; // n = ลำดับครั้งที่เล่น
-const MAX_FIRE = 2; // ติดไฟพร้อมกันได้ไม่เกินกี่คัน (ไฟมีวงกลมแอนิเมชันเยอะ ถ้าติดพร้อมกันหลายคันจะกระตุก)
+type Anim = { style: MoveStyle; n: number };
+const MAX_FIRE = 2;
 const NON_FIRE_STYLES = MOVE_STYLES.filter((s) => s !== "fire");
 let animSeq = 0;
 const pickStyle = (): MoveStyle => MOVE_STYLES[Math.floor(Math.random() * MOVE_STYLES.length)];
@@ -114,140 +106,14 @@ const withoutMoving = (m: Map<string, Anim>, id: string) => {
   return n;
 };
 
-// ===== DEMO START (โหมดทดสอบด้วยข้อมูลปลอม) =====================================
-// วิธีเอาออก:
-//   1) ลบบล็อกนี้ทั้งหมด ตั้งแต่ DEMO START ถึง DEMO END
-//   2) ค้นหาคำว่า "DEMO:" ใน GamePage แล้วทำตามคอมเมนต์ท้ายบรรทัดนั้นให้ครบ (มี 9 จุด)
-// ไม่มีส่วนอื่นของโค้ดที่พึ่งบล็อกนี้ และโหมดนี้ไม่เขียน/ไม่แก้ข้อมูลจริงเลย
-const DEMO_BOOTHS = 15; // จำนวนซุ้มปลอม (id b1-b15 ตรงกับของจริง จับกลุ่มเป็น 7 ทีมตาม TEAM_GROUPS)
-const DEMO_GOAL = 30000; // เส้นชัยของโหมดทดสอบ (ไม่ใช้ค่าที่ตั้งไว้จริง)
-const DEMO_TICK_MS = 1400; // ทุกกี่ ms ที่สุ่มยอดเพิ่มหนึ่งรอบ (ถี่ + ก้าวเล็ก = ลื่น)
-const DEMO_STAGGER_MS = 700; // กระจายเวลาเริ่มแอนิเมชันของแต่ละซุ้มในรอบเดียวกัน ไม่ให้ทุกคันเริ่มพร้อมกันในเฟรมเดียว (กันกระตุก)
-
-// จังหวะของแต่ละซุ้ม: วิ่งปกติ / หยุดนิ่ง / พุ่มแซง (สลับกันไปเรื่อย ๆ)
-type Pace = { mode: "cruise" | "stall" | "sprint"; left: number };
-const randInt = (a: number, b: number) => a + Math.floor(Math.random() * (b - a + 1));
-
-function useDemoRace() {
-  const [active, setActive] = useState(false);
-  const [booths, setBooths] = useState<Booth[]>([]);
-  const [moving, setMoving] = useState<Map<string, Anim>>(new Map());
-  const cur = useRef<Booth[]>([]);
-  const pace = useRef<Pace[]>([]);
-  const tick = useRef<ReturnType<typeof setInterval> | null>(null);
-  const offs = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-
-  const clearAll = useCallback(() => {
-    if (tick.current) clearInterval(tick.current);
-    tick.current = null;
-    offs.current.forEach((t) => clearTimeout(t));
-    offs.current.clear();
-  }, []);
-
-  // สุ่มเพิ่มยอดหนึ่งรอบ แล้วหยุดเองเมื่อมีทีมถึงเส้นชัย
-  const step = useCallback(() => {
-    const grown: string[] = [];
-    const next = cur.current.map((b, i) => {
-      let p = pace.current[i];
-      if (!p || p.left <= 0) {
-        const r = Math.random();
-        p =
-          r < 0.25
-            ? { mode: "stall", left: randInt(3, 7) } // หยุดอยู่กับที่สักพัก
-            : r < 0.5
-              ? { mode: "sprint", left: randInt(2, 4) } // พุ่งแซง
-              : { mode: "cruise", left: randInt(3, 7) };
-      }
-      pace.current[i] = { ...p, left: p.left - 1 };
-      if (p.mode === "stall") return b;
-      const pick = <T,>(a: T[]) => a[Math.floor(Math.random() * a.length)];
-      // วิ่งปกติบวกทีละ 50 / พุ่งแซงบวกก้อนใหญ่เป็นเลขกลม ๆ
-      const add = p.mode === "sprint" ? pick([100, 200, 300, 500, 1000]) : pick([50, 50, 50, 50, 100]);
-      grown.push(b.id);
-      return { ...b, amount: b.amount + add };
-    });
-    cur.current = next;
-    setBooths(next);
-    // เริ่มแอนิเมชันของแต่ละซุ้มคนละจังหวะ (กระจายภายใน DEMO_STAGGER_MS) แทนที่จะเริ่มพร้อมกันทั้งหมดในเฟรมเดียว
-    for (const id of grown) {
-      const old = offs.current.get(id);
-      if (old) clearTimeout(old);
-      offs.current.set(
-        id,
-        setTimeout(() => {
-          setMoving((m) => withMoving(m, [id]));
-          offs.current.set(
-            id,
-            setTimeout(() => {
-              setMoving((m) => withoutMoving(m, id));
-              offs.current.delete(id);
-            }, MOVE_MS),
-          );
-        }, randInt(0, DEMO_STAGGER_MS)),
-      );
-    }
-    if (makeTeams(next).some((t) => t.amount >= DEMO_GOAL) && tick.current) {
-      clearInterval(tick.current);
-      tick.current = null;
-    }
-  }, []);
-
-  const start = useCallback(() => {
-    clearAll();
-    const init: Booth[] = Array.from({ length: DEMO_BOOTHS }, (_, i) => ({ id: `b${i + 1}`, name: `ซุ้มทดสอบ ${i + 1}`, amount: 0 }));
-    cur.current = init;
-    pace.current = [];
-    setBooths(init);
-    setMoving(new Map());
-    setActive(true);
-    tick.current = setInterval(step, DEMO_TICK_MS);
-    step();
-  }, [clearAll, step]);
-
-  const stop = useCallback(() => {
-    clearAll();
-    cur.current = [];
-    pace.current = [];
-    setBooths([]);
-    setMoving(new Map());
-    setActive(false);
-  }, [clearAll]);
-
-  useEffect(() => clearAll, [clearAll]);
-
-  return { active, booths, moving, start, stop };
-}
-
-type DemoRace = ReturnType<typeof useDemoRace>;
-
-// ปุ่มเริ่ม/หยุดทดสอบ (อยู่แถบล่าง)
-function DemoControls({ demo }: { demo: DemoRace }) {
-  return (
-    <button type="button" onClick={demo.active ? demo.stop : demo.start} className="rounded-lg bg-[#ff6a1f] px-3 py-1 font-semibold text-white">
-      {demo.active ? "หยุดทดสอบ" : "ทดสอบ (ข้อมูลปลอม)"}
-    </button>
-  );
-}
-
-// ป้ายบอกว่ากำลังอยู่ในโหมดทดสอบ (มุมซ้ายบน)
-function DemoBadge() {
-  return (
-    <div aria-hidden className="pointer-events-none absolute left-3 top-3 z-30 font-bold text-white" style={{ fontSize: "2.2cqmin", padding: "0.5cqmin 2cqmin", background: "#ff6a1f", borderRadius: "1.4cqmin", boxShadow: "0 0.4cqmin 0 rgba(0,0,0,0.35)" }}>
-      🧪 โหมดทดสอบ · ข้อมูลปลอม
-    </div>
-  );
-}
-// ===== DEMO END ==================================================================
-
-// ===== ลมหนาว: ทุก COLD_EVERY_MS สุ่มทีมมาแช่แข็ง 1 ทีม (หยุดนิ่ง แต่ยอดเงินยังเข้า) ละลายแล้วกลับไปวิ่งตามยอดตัวเอง =====
-const COLD_EVERY_MS = 90000; // ลมหนาวมาทุกกี่ ms (1 นาที 30 วิ)
-const FREEZE_MS = 5000; // น้ำแข็งค้างนานกี่ ms
-const WIND_LEAD_MS = 2500; // ลมพัดผ่านก่อนกี่ ms แล้วค่อยแข็ง
-const WIND_MS = 4500; // เอฟเฟกต์ลมแสดงนานกี่ ms
-const ICE_FADE_MS = 1600; // ค้างก้อนน้ำแข็งไว้กี่ ms หลังละลาย (ให้เล่นแอนิเมชันละลายจบก่อนถอดออกจาก DOM)
+const COLD_EVERY_MS = 90000;
+const FREEZE_MS = 5000;
+const WIND_LEAD_MS = 2500;
+const WIND_MS = 4500;
+const ICE_FADE_MS = 1600;
 const NO_FROZEN: ReadonlySet<string> = new Set();
 
-function useColdWind(ids: string[], enabled: boolean, resetKey: unknown) {
+function useColdWind(ids: string[], enabled: boolean) {
   const [frozen, setFrozen] = useState<ReadonlySet<string>>(NO_FROZEN);
   const [wind, setWind] = useState(false);
   const idsRef = useRef(ids);
@@ -285,30 +151,28 @@ function useColdWind(ids: string[], enabled: boolean, resetKey: unknown) {
       setFrozen(NO_FROZEN);
       setWind(false);
     };
-  }, [enabled, resetKey]);
+  }, [enabled]);
   return { frozen, wind };
 }
 
-const HEAD_COUNT = 7; // รูปหัว public/img/h1.PNG - h7.PNG
+const HEAD_COUNT = 7;
 const headSrc = (idx: number) => {
   const n = (idx % HEAD_COUNT) + 1;
-  return `/img/h${n}.${n === 2 ? "png" : "PNG"}`; // h2 เป็นนามสกุลตัวเล็ก (h2.png) ที่เหลือเป็น .PNG
-}; // รูปหน้าประจำรถ
+  return `/img/h${n}.${n === 2 ? "png" : "PNG"}`;
+};
 
-const HEAD_LEFT = 22; // ตำแหน่งหัวคนขับ (% จากซ้ายของตัวรถ)
-const HEAD_LEAD_SCALE = 1.18; // อันดับ 1 หัวขยายขึ้นเท่าไร (ขยาย/กลับแบบนุ่ม ๆ ด้วย transition)
+const HEAD_LEFT = 22;
+const HEAD_LEAD_SCALE = 1.18;
 
-const HEAD_BLUE_HOLD_MS = 3000; // หลังน้ำแข็งหาย หน้ายังเป็นสีฟ้าต่ออีกกี่ ms
-const HEAD_BLUE_IN_MS = 600; // หน้าเปลี่ยนเป็นสีฟ้าตอนแข็ง (ms)
-const HEAD_BLUE_OUT_MS = 1800; // สีฟ้าค่อย ๆ จางกลับเป็นปกติ (ms)
-// ฟิลเตอร์ 2 ชุดต้องมีฟังก์ชันเรียงเหมือนกัน เพื่อให้ transition ไล่สีได้นุ่ม ๆ
+const HEAD_BLUE_HOLD_MS = 3000;
+const HEAD_BLUE_IN_MS = 600;
+const HEAD_BLUE_OUT_MS = 1800;
 const HEAD_BLUE_ON = "sepia(1) hue-rotate(165deg) saturate(2.6) brightness(1.08)";
 const HEAD_BLUE_OFF = "sepia(0) hue-rotate(0deg) saturate(1) brightness(1)";
 
-const GUN_SHOOT_MS = 6000; // อันดับ 1 ยิงปืน 6 วิ
-const GUN_HOLD_MS = 10000; // แล้วเก็บปืน 10 วิ สลับกันไปเรื่อย ๆ
-const GUN_FADE_MS = 1500; // ค้างปืนไว้กี่ ms หลังเสียอันดับ 1 (ให้เล่นแอนิเมชันจางหายจบก่อนค่อยถอดออกจาก DOM)
-// แบงก์ที่พุ่งออกจากปากกระบอก: x/y = ระยะที่ลอยไป (cqh) r = องศาที่หมุน d = หน่วงเริ่ม (วินาที)
+const GUN_SHOOT_MS = 6000;
+const GUN_HOLD_MS = 10000;
+const GUN_FADE_MS = 1500;
 const GUN_BILLS = [
   { x: 30, y: -9, r: 25, d: 0 },
   { x: 40, y: 3, r: -20, d: 0.06 },
@@ -330,7 +194,6 @@ const SHADE = "rgba(0,0,0,0.22)";
 const DARK = "#14123a";
 const LIGHT = "rgba(255,255,255,0.5)";
 
-// ส่วนที่รถทุกรุ่นมี: ธรณีประตู + กระจกข้าง (เรียบ ๆ)
 function Shared({ color, mx, my, sill1, sill2 }: { color: string; mx: number; my: number; sill1: number; sill2: number }) {
   return (
     <>
@@ -341,7 +204,6 @@ function Shared({ color, mx, my, sill1, sill2 }: { color: string; mx: number; my
   );
 }
 
-// ตัวถังรถสปอตด้านข้างแบบ 2 มิติ เส้นเรียบสะอาด (ไม่ใส่โลโก้ ไม่มีกระจกสีฟ้า) หัวคนโผล่เหนือตัวรถ
 function CarBody({ kind, color }: { kind: CarKind; color: string }) {
   const taillight = (x: number, y: number, w: number, h: number) => <rect x={x} y={y} width={w} height={h} rx={h / 2} fill="#ff2d3d" />;
   const lower = <path d="M4 58 L118.5 58 L118.5 60 Q118.5 62.5 115 62.5 L7 62.5 Q4 62.5 4 61Z" fill={SHADE} />;
@@ -441,8 +303,6 @@ function CarBody({ kind, color }: { kind: CarKind; color: string }) {
   );
 }
 
-// ไฟแบบเกมมือถือ: วงกลมสีส้มเข้ม/อ่อนซ้อนกัน ลอยขึ้นไปด้านหลัง หดและจางหาย วนซ้ำต่อเนื่องเหมือนเปลวไฟ
-// ตำแหน่ง (dx, dy) จากศูนย์กลางล้อ (ลดจำนวนลงเพื่อลดภาระเครื่อง)
 const EMBER_START: [number, number][] = [
   [-10, 6],
   [-6, -4],
@@ -450,9 +310,9 @@ const EMBER_START: [number, number][] = [
   [6, -6],
 ];
 const EMBER_LAYERS = [
-  { r: 7.2, colors: ["#e63900", "#ff4d00"] }, // ชั้นล่าง วงใหญ่ สีเข้ม
-  { r: 5.2, colors: ["#ff7a00", "#ff9f1c"] }, // ชั้นกลาง
-  { r: 3.4, colors: ["#ffc93c", "#ffe066"] }, // ชั้นบน วงเล็ก สีอ่อน
+  { r: 7.2, colors: ["#e63900", "#ff4d00"] },
+  { r: 5.2, colors: ["#ff7a00", "#ff9f1c"] },
+  { r: 3.4, colors: ["#ffc93c", "#ffe066"] },
 ];
 const EMBERS = EMBER_LAYERS.flatMap((l, L) =>
   EMBER_START.map(([x, y], i) => {
@@ -469,19 +329,17 @@ const EMBERS = EMBER_LAYERS.flatMap((l, L) =>
     };
   }),
 );
-// แกนไฟที่ล้อ (อยู่กับที่ เต้นตุบ ๆ) ให้ไฟมีฐาน
 const FIRE_CORE = [
   { x: -9, y: 4, r: 9, color: "#ff4d00" },
   { x: -4, y: -2, r: 7, color: "#ff9f1c" },
   { x: -6, y: 2, r: 4.5, color: "#ffe066" },
 ];
-// ไฟท่อ: เล็กและเบากว่าไฟล้อ (ประกายน้อยลง แกนไฟแค่ 2 วง ขนาดเล็กลง)
 const EXHAUST_SCALE = 0.6;
 const EXHAUST_EMBERS = EMBERS.filter((_, k) => k % 3 === 0);
 const EXHAUST_CORE = FIRE_CORE.slice(0, 2);
 
-// เป้าอัตโนมัติ (ตอนไม่ตั้งเส้นชัย) ปัดขึ้นเป็นขั้น 10k / 25k / 50k / 100k / 250k ... ให้คันที่ 1 ไม่ชนเส้นชัยทันที
 function autoGoal(max: number) {
+  if (max <= BASE_GOAL * 0.9) return BASE_GOAL;
   const base = [10000, 25000, 50000];
   for (let mult = 1; mult < 1e15; mult *= 10) {
     for (const b of base) {
@@ -492,19 +350,16 @@ function autoGoal(max: number) {
   return max;
 }
 
-// กรอบทองรอบหัวคนขับ (หัวเป็น PNG ตัดพื้นหลัง จึงเลี่ยมตามรูปทรงหัวจริง ๆ)
 const GOLD_HEAD_FILTER =
   "drop-shadow(0.6cqh 0 0 #ffd54a) drop-shadow(-0.6cqh 0 0 #ffd54a) drop-shadow(0 0.6cqh 0 #ffd54a) drop-shadow(0 -0.6cqh 0 #ffd54a) drop-shadow(0 0 1.2cqh rgba(255,213,74,0.85))";
 
-// ปืนของเล่นสีแดงอ้วน ๆ (ไม่มีเส้นกรอบ) ข้างหัวอันดับ 1 ยิงแบงก์ออกมาเรื่อย ๆ (on = กำลังนำ: ปรากฏนุ่ม ๆ / เลิกนำ: จางหายนุ่ม ๆ)
-const GUN_FIRE_AT_MS = GUN_SHOOT_MS - 2000; // ยิงไปได้ 4 วิ แล้วปลายปืนติดไฟ 2 วิที่เหลือของรอบยิง
-const MUZZLE_SCALE = 0.8; // ขนาดไฟปลายปืน (ในหน่วย viewBox ของปืน)
+const GUN_FIRE_AT_MS = GUN_SHOOT_MS - 2000;
+const MUZZLE_SCALE = 0.8;
 const MUZZLE_EMBERS = EMBERS.filter((_, k) => k % 2 === 0);
 function GunFx({ on, fire, flame }: { on: boolean; fire: boolean; flame: boolean }) {
   return (
     <div aria-hidden className={`pg-gun ${on ? "pg-gun-on" : ""}`} style={{ left: "80%", bottom: "14%", width: "52%", aspectRatio: "40 / 30" }}>
       <svg viewBox="0 0 40 30" className="pg-recoil block h-full w-full overflow-visible">
-        {/* ไฟปลายปืน: สไตล์เดียวกับไฟล้อ แต่พุ่งออกด้านหน้า ติดเร็ว ดับค่อย ๆ หรี่และหดลง */}
         {flame && (
           <g className={`pg-fire ${fire ? "pg-fire-on" : ""}`} style={{ transformOrigin: "39px 10px" }}>
             {FIRE_CORE.map((c, k) => (
@@ -537,7 +392,6 @@ function GunFx({ on, fire, flame }: { on: boolean; fire: boolean; flame: boolean
           ฿GUN
         </text>
       </svg>
-      {/* แบงก์ช่วงที่เพิ่งออกจากปากกระบอก: ยังโยกไปกับปืน แล้วจางหายส่งต่อให้ชั้นนอก (GunBills) */}
       {GUN_BILLS.map((b, i) => (
         <span
           key={i}
@@ -551,10 +405,6 @@ function GunFx({ on, fire, flame }: { on: boolean; fire: boolean; flame: boolean
   );
 }
 
-// แบงก์ช่วงที่ลอยห่างจากปืนแล้ว: อยู่คนละชั้นกับปืน/หัว (ไม่โยกตามปืน) ลอยไปตามตัวรถอย่างเดียว
-// หยุดยิง/เสียอันดับ 1: ทั้งชั้นนี้จางหายนุ่ม ๆ (on = false) ก่อนถูกถอดออกจาก DOM
-// จังหวะเดียวกับแบงก์ชั้นใน (pg-bill-near) ที่จางหายพอดีตอนชั้นนี้ปรากฏ; ขนาด/ระยะคูณ HEAD_LEAD_SCALE ให้ต่อกันเนียน
-// จุดปล่อยคือปากกระบอกปืนตอนหัวขยายเต็มที่ (อ้างอิงเป็น % ของตัวรถ)
 function GunBills({ on }: { on: boolean }) {
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0" style={{ zIndex: 5, opacity: on ? 1 : 0, transition: on ? "opacity 0.4s ease-out" : "opacity 1.2s ease-in-out" }}>
@@ -571,8 +421,6 @@ function GunBills({ on }: { on: boolean }) {
   );
 }
 
-// ก้อนน้ำแข็งครอบรถ (รวมหัวคนขับ): ก้อนน้ำแข็งเหลี่ยมหลายเหลี่ยม โปร่งใส มีเหลี่ยมสะท้อนแสง รอยร้าว เกล็ดน้ำแข็งแหลมด้านบน และหิมะเกาะขอบล่าง
-// ตอนแข็งเด้งเข้า ตอนละลายค่อย ๆ จางและยุบลง (k ใช้ทำ id ของ gradient)
 const ICE_NS = { vectorEffect: "non-scaling-stroke" as const };
 const ICE_SPARKS: [number, number, number][] = [
   [20, 18, 4.5],
@@ -595,16 +443,13 @@ function IceBlock({ on, k }: { on: boolean; k: number }) {
             <stop offset="1" stopColor="#d4f3ff" stopOpacity="0.72" />
           </linearGradient>
         </defs>
-        {/* เกล็ดน้ำแข็งแหลมบนหัวก้อน */}
         <g fill="rgba(215,245,255,0.88)" stroke="rgba(255,255,255,0.95)" strokeWidth="1" strokeLinejoin="round">
           <polygon {...ICE_NS} points="28,3 35,-15 43,4" />
           <polygon {...ICE_NS} points="68,2 76,-20 86,3" />
           <polygon {...ICE_NS} points="98,3 103,-9 110,6" />
           <polygon {...ICE_NS} points="50,3 54,-8 60,4" />
         </g>
-        {/* ตัวก้อน */}
         <polygon points="8,6 30,1 60,4 92,1 116,8 124,30 121,70 124,92 100,100 20,100 3,94 0,60 4,28" fill={`url(#${gid}-f)`} />
-        {/* เหลี่ยมน้ำแข็ง */}
         <g stroke="rgba(255,255,255,0.55)" strokeWidth="0.8" strokeLinejoin="round">
           <polygon {...ICE_NS} points="8,6 30,1 40,30 12,34" fill="rgba(255,255,255,0.28)" />
           <polygon {...ICE_NS} points="30,1 60,4 52,36 40,30" fill="rgba(150,225,255,0.22)" />
@@ -616,21 +461,16 @@ function IceBlock({ on, k }: { on: boolean; k: number }) {
           <polygon {...ICE_NS} points="36,70 70,72 60,100 20,100 3,94 4,62" fill="rgba(110,200,250,0.2)" />
           <polygon {...ICE_NS} points="70,72 100,66 121,70 124,92 100,100 60,100" fill="rgba(255,255,255,0.16)" />
         </g>
-        {/* แสงสะท้อน */}
         <polygon points="18,10 28,8 14,70 6,72" fill="rgba(255,255,255,0.5)" />
         <polygon points="34,12 38,12 26,66 22,66" fill="rgba(255,255,255,0.35)" />
         <polygon points="104,44 108,42 100,84 96,84" fill="rgba(255,255,255,0.3)" />
-        {/* รอยร้าว */}
         <g fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round">
           <polyline {...ICE_NS} points="62,40 70,56 64,66 74,82" />
           <polyline {...ICE_NS} points="70,56 82,60" />
           <polyline {...ICE_NS} points="98,14 94,30 102,42" />
         </g>
-        {/* ขอบน้ำแข็ง */}
         <polygon {...ICE_NS} points="8,6 30,1 60,4 92,1 116,8 124,30 121,70 124,92 100,100 20,100 3,94 0,60 4,28" fill="none" stroke="rgba(255,255,255,0.95)" strokeWidth="1.8" strokeLinejoin="round" />
-        {/* หิมะเกาะขอบล่าง */}
         <path d="M3 94 Q10 86 20 92 Q32 84 44 91 Q58 83 70 91 Q84 84 96 91 Q110 86 123 92 L124 92 L100 100 L20 100Z" fill="rgba(255,255,255,0.85)" />
-        {/* ประกายวิบวับ */}
         {ICE_SPARKS.map(([x, y, r], i) => (
           <path
             key={i}
@@ -649,7 +489,6 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
   const [broken, setBroken] = useState(false);
   const style = anim?.style ?? null;
 
-  // น้ำแข็ง: ติดตั้งก่อนแล้วค่อยเปิดอีก 2 เฟรม (เด้งเข้า) / ตอนละลายค้างไว้ช่วงจางหาย
   const [iceMount, setIceMount] = useState(false);
   const [iceOn, setIceOn] = useState(false);
   useEffect(() => {
@@ -669,7 +508,6 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
   useEffect(() => {
     frozenRef.current = frozen;
   }, [frozen]);
-  // หน้าเป็นสีฟ้าตอนแข็ง และค้างต่ออีก HEAD_BLUE_HOLD_MS หลังน้ำแข็งหาย แล้วค่อย ๆ จางด้วย transition
   const [headBlue, setHeadBlue] = useState(false);
   useEffect(() => {
     if (frozen) {
@@ -683,10 +521,8 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
     filter: `${headBlue ? HEAD_BLUE_ON : HEAD_BLUE_OFF} ${gold ? GOLD_HEAD_FILTER : "drop-shadow(0 0.4cqh 0 rgba(0,0,0,0.2))"}`,
     transition: `filter ${headBlue ? HEAD_BLUE_IN_MS : HEAD_BLUE_OUT_MS}ms ease-in-out`,
   };
-  const moving = style !== null;
   const fire = style === "fire";
 
-  // ไฟอยู่ใน DOM เฉพาะตอนติด + ช่วงหรี่ไฟ (ตอนไม่ติดไม่มีวงกลมแอนิเมชันค้างอยู่เลย)
   const [fireHold, setFireHold] = useState(false);
   useEffect(() => {
     if (fire) {
@@ -698,19 +534,18 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
   }, [fire]);
   const flame = fire || fireHold;
 
-  // ปืนอยู่ใน DOM เฉพาะตอนนำ + ช่วงจางหาย; ติดตั้งก่อนแล้วค่อยเปิดอีก 2 เฟรม เพื่อให้ปรากฏแบบ fade-in นุ่ม ๆ
   const [gunMount, setGunMount] = useState(false);
   const [gunOn, setGunOn] = useState(false);
-  const [gunPhase, setGunPhase] = useState(true); // true = ช่วงยิง (GUN_SHOOT_MS), false = ช่วงเก็บปืน (GUN_HOLD_MS) สลับกันตอนเป็นอันดับ 1
+  const [gunPhase, setGunPhase] = useState(true);
   useEffect(() => {
     if (!gold) {
-      setGunPhase(true); // ขึ้นอันดับ 1 ครั้งใหม่ เริ่มที่ช่วงยิงก่อน
+      setGunPhase(true);
       return;
     }
     const t = setTimeout(() => setGunPhase((p) => !p), gunPhase ? GUN_SHOOT_MS : GUN_HOLD_MS);
     return () => clearTimeout(t);
   }, [gold, gunPhase]);
-  const gunWanted = gold && gunPhase && !frozen; // ติดน้ำแข็งอยู่ ไม่ยิง
+  const gunWanted = gold && gunPhase && !frozen;
   useEffect(() => {
     if (gunWanted) {
       setGunMount(true);
@@ -725,7 +560,6 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
     return () => clearTimeout(t);
   }, [gunWanted]);
 
-  // ไฟปลายปืน: เริ่มติดเมื่อยิงมาแล้ว GUN_FIRE_AT_MS ดับพร้อมหยุดยิง (ค้างใน DOM ช่วงหรี่ไฟ)
   const [muzzleFire, setMuzzleFire] = useState(false);
   const [muzzleHold, setMuzzleHold] = useState(false);
   useEffect(() => {
@@ -745,17 +579,15 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
     return () => clearTimeout(t);
   }, [muzzleFire]);
 
-  // ล้อหมุน / ตัวรถเด้ง / หัวคนโยก ขับด้วย rAF ที่ปรับความเร็วเข้าหาค่าเป้าหมายแบบนุ่ม ๆ
-  // ตอนเริ่มเร่งขึ้นเร็ว ตอนหยุดค่อย ๆ ชะลอจนนิ่ง (ไม่ตัดแอนิเมชันทิ้งทันที)
   const wheelRefs = useRef<(SVGGElement | null)[]>([]);
   const bobRef = useRef<HTMLDivElement>(null);
   const swayRef = useRef<HTMLDivElement>(null);
   const goal = useRef({ wheel: 0, bob: 0, swayD: 0.9 + ((idx * 37) % 90) / 100 });
   useEffect(() => {
     goal.current = {
-      wheel: style === "spin" ? 2000 : style !== null ? 900 : 0, // องศา/วินาที
+      wheel: style === "spin" ? 2000 : style !== null ? 900 : 0,
       bob: style === "bounce" ? 1 : 0,
-      swayD: style !== null ? 0.4 + ((idx * 13) % 25) / 100 : 0.9 + ((idx * 37) % 90) / 100, // วินาทีต่อครึ่งรอบ
+      swayD: style !== null ? 0.4 + ((idx * 13) % 25) / 100 : 0.9 + ((idx * 37) % 90) / 100,
     };
   }, [style, idx]);
   useEffect(() => {
@@ -776,14 +608,12 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
       last = now;
       const g = goal.current;
       const k = (tau: number) => 1 - Math.exp(-dt / tau);
-      // ล้อ: เร่งเร็ว ชะลอช้า (แตะ DOM เฉพาะตอนล้อยังหมุนอยู่)
       wV += (g.wheel - wV) * k(g.wheel > wV ? 0.12 : 0.7);
       if (g.wheel === 0 && wV < 0.5) wV = 0;
       if (wV !== 0) {
         wAng = (wAng + wV * dt) % 360;
         wheelRefs.current.forEach((el, i) => el?.setAttribute("transform", `rotate(${wAng} ${[30, 92][i]} 63)`));
       }
-      // ตัวรถเด้ง: ขนาดการเด้งค่อย ๆ ลดจนนิ่ง (แตะ DOM เฉพาะตอนยังเด้งอยู่)
       amp += (g.bob - amp) * k(g.bob > amp ? 0.15 : 0.5);
       if (g.bob === 0 && amp < 0.002) amp = 0;
       if (amp > 0) {
@@ -795,9 +625,7 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
         if (bobRef.current) bobRef.current.style.transform = "";
         bobOn = false;
       }
-      // หัวคน: ความถี่เปลี่ยนนุ่ม ๆ ระหว่างตอนวิ่งกับตอนหยุด
       if (!frozenRef.current) {
-        // ติดน้ำแข็ง: หัวค้างนิ่งอยู่ท่าเดิม
         sW += (Math.PI / g.swayD - sW) * k(0.5);
         sPh += sW * dt;
         if (swayRef.current) swayRef.current.style.transform = `rotate(${-swDeg * Math.cos(sPh)}deg)`;
@@ -819,9 +647,7 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
         </>
       )}
       <div ref={bobRef} className="absolute inset-0">
-        {/* ยกล้อใช้ transition: ยกขึ้นเร็ว ค้างไว้ตอนวิ่ง แล้วค่อย ๆ ลงนุ่ม ๆ เมื่อหยุด (ไม่รีสตาร์ท ไม่กระตุก) */}
         <div className={`pg-tilt absolute inset-0 ${fire ? "pg-lift" : ""}`} style={{ transformOrigin: "25% 88%" }}>
-          {/* หัวคน (รูปใน public/img/h1.PNG - h7.PNG): ชั้นนอกขยาย/หดตามอันดับ 1 (transition นุ่ม ๆ) ชั้นในโยกไปมา คันละจังหวะไม่เท่ากัน */}
           <div
             className="pg-head absolute"
             style={{
@@ -833,7 +659,6 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
               transform: gold ? `scale(${HEAD_LEAD_SCALE})` : "scale(1)",
             }}
           >
-            {/* willChange: ให้ชั้นหัวที่โยกทุกเฟรมถูกแยกเป็นเลเยอร์ของ GPU ฟิลเตอร์ drop-shadow จะไม่ถูกคำนวณใหม่ทุกเฟรม */}
             <div ref={swayRef} className="absolute inset-0" style={{ transformOrigin: "50% 100%", willChange: "transform" }}>
               {broken ? (
                 <span aria-hidden className="flex h-full w-full select-none items-end justify-center" style={{ fontSize: "28cqh", lineHeight: 1, textShadow: gold ? "0 0 1.2cqh #ffd54a, 0 0 0.6cqh #ffd54a" : undefined, filter: headTint.filter, transition: headTint.transition }}>
@@ -855,7 +680,6 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
           </div>
           <svg viewBox="0 0 120 74" className="absolute inset-0 h-full w-full overflow-visible" aria-hidden>
             <ellipse cx="60" cy="73" rx="54" ry="3.5" fill="rgba(0,0,0,0.28)" />
-            {/* ไฟท่อ: สไตล์เดียวกับไฟล้อ แต่เล็กและเบากว่า ติดเร็ว ดับค่อย ๆ หรี่และหดลง */}
             {flame && (
               <g className={fireCls} style={{ transformOrigin: "5px 52px" }}>
                 {EXHAUST_CORE.map((c, k) => (
@@ -888,10 +712,8 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
               </g>
             )}
             <CarBody kind={kind} color={color} />
-            {/* ล้อ */}
             {[30, 92].map((cx, wi) => (
               <g key={cx}>
-                {/* ไฟลุกที่ล้อ (เฉพาะแบบยกล้อ): ติดทันที แล้วค่อย ๆ หรี่/หดลงเมื่อหยุด */}
                 {flame && (
                   <g className={fireCls} style={{ transformOrigin: `${cx}px 63px` }}>
                     {FIRE_CORE.map((c, k) => (
@@ -948,7 +770,6 @@ const Car = memo(function Car({ idx, kind, color, fallback, anim, gold, frozen }
   );
 });
 
-// ===== ฉากหลังสไตล์เกมมือถือ (flat การ์ตูนกลางคืน โทนม่วง) =====
 const STARS4 = [
   [14, 10, 2.2],
   [34, 22, 1.6],
@@ -959,7 +780,6 @@ const STARS4 = [
   [22, 34, 1.4],
   [124, 26, 1.4],
 ];
-// เมืองตึกสูงเงาดำด้านหลังสุด (ยอดตึกมนเล็กน้อย)
 const CITY = Array.from({ length: 20 }, (_, i) => ({
   x: i * 8.2 - 2,
   w: 6.5 + ((i * 7) % 4) * 1.2,
@@ -967,21 +787,18 @@ const CITY = Array.from({ length: 20 }, (_, i) => ({
   antenna: i % 5 === 2,
 }));
 const CITY_BASE = 54;
-// ตัวตึก: มุมบนทั้งสองข้างโค้งมนเล็กน้อย
 function buildingPath(x: number, w: number, top: number, bottom: number, rr: number) {
   return `M${x} ${bottom} V${top + rr} Q${x} ${top} ${x + rr} ${top} H${x + w - rr} Q${x + w} ${top} ${x + w} ${top + rr} V${bottom}Z`;
 }
-// ภูเขาม่วง (ยอด px,py ครึ่งความกว้างฐาน hw) ฐานอยู่ที่ y = 62
 const MOUNTAIN_BASE = 62;
 const MOUNTAINS = [
   { px: 20, py: 38, hw: 26 },
   { px: 72, py: 30, hw: 34 },
   { px: 128, py: 35, hw: 32 },
 ];
-// รูปทรงภูเขายอดมนเล็กน้อย: ตัวเขา เงาด้านขวา และหิมะบนยอด
 function mountainShape(px: number, py: number, hw: number) {
   const b = MOUNTAIN_BASE;
-  const k = 0.06; // ความมนของยอด (สัดส่วนของความสูง)
+  const k = 0.06;
   const lx = px - hw;
   const rx = px + hw;
   const ax = px + (lx - px) * k;
@@ -1000,7 +817,6 @@ function mountainShape(px: number, py: number, hw: number) {
     `Q${px - w * 0.5} ${cy + 1.8} ${px - w} ${cy}Z`;
   return { body, shade, cap };
 }
-// ต้นสนการ์ตูน (สามชั้น)
 const PINES = [
   { x: 50, h: 15 },
   { x: 57, h: 11 },
@@ -1018,14 +834,12 @@ function pinePath(x: number, base: number, h: number) {
   }
   return d;
 }
-// ต้นไม้พุ่มกลม
 const ROUND_TREES = [
   { x: 8, r: 6 },
   { x: 88, r: 6.5 },
   { x: 136, r: 5.5 },
 ];
 
-// โคมไฟแขวน (แกว่งเบา ๆ) ใช้แขวนตามกิ่งต้นไม้
 function Lantern({ x, y, color, delay }: { x: number; y: number; color: string; delay: number }) {
   return (
     <g className="pg-lantern" style={{ transformOrigin: `${x}px ${y}px`, animationDelay: `${-delay}s` }}>
@@ -1046,23 +860,18 @@ const LANTERNS = [
   { x: 53, y: 33, color: "#2ecc71" },
 ];
 
-// ต้นไม้แห้งใหญ่ลำต้นหนา (โคนต้นอยู่ล่างสุดของ viewBox) วางที่ขอบบนของถนน
 const Tree = memo(function Tree() {
   return (
     <svg viewBox="0 8 60 63" className="h-full w-full overflow-visible" aria-hidden>
-      {/* ต้นไม้แห้งกิ่งโค้งสีม่วง */}
-      {/* ลำต้นหนา โคนบานออก */}
       <path d="M19 70 Q25 67 25.5 59 Q26 51 24.5 45 L33 45 Q31.5 51 32 59 Q32.5 67 39 70Z" fill="#7b4f96" />
       <path d="M29.5 45 L33 45 Q31.5 51 32 59 Q32.5 67 39 70 L31 70 Q29 62 29.5 54Z" fill="#6a4285" />
       <g fill="none" stroke="#7b4f96" strokeLinecap="round" strokeLinejoin="round">
-        {/* กิ่งหลัก */}
         <g strokeWidth="3.4">
           <path d="M26 47 Q19 41 12 37" />
           <path d="M27.5 46 Q26.5 36 23.5 27" />
           <path d="M30.5 46 Q33 35 36.5 26" />
           <path d="M32 47 Q39 42 46 39" />
         </g>
-        {/* กิ่งรอง */}
         <g strokeWidth="2.2">
           <path d="M19 41 Q16 34 17 28" />
           <path d="M12 37 Q8 36 5.5 31" />
@@ -1077,7 +886,6 @@ const Tree = memo(function Tree() {
           <path d="M46 39 Q50 38 53 33" />
           <path d="M46 39 Q48 34 47 29" />
         </g>
-        {/* กิ่งปลาย */}
         <g strokeWidth="1.2">
           <path d="M17 28 Q14.5 25 14.5 21.5" />
           <path d="M17 28 Q19.5 25.5 19 22" />
@@ -1095,25 +903,20 @@ const Tree = memo(function Tree() {
           <path d="M53 33 Q54 36 53 38.5" />
         </g>
       </g>
-      {/* โคมไฟแขวนบนกิ่ง */}
       {LANTERNS.map((l, i) => (
         <Lantern key={i} x={l.x} y={l.y} color={l.color} delay={i * 0.6} />
       ))}
-      {/* โพรงที่ลำต้น */}
       <ellipse cx="28.8" cy="57" rx="1.5" ry="3.3" fill="#3b2a7a" />
     </svg>
   );
 });
 
-// ฉากหลัง (ตึก/ภูเขา/เนิน/ต้นไม้) ยกขึ้นให้ฐานอยู่ใกล้ขอบบนถนน: SCENE_BASE_Y = ตำแหน่งฐาน (หน่วย viewBox 0-90, ค่าน้อย = ยกสูงขึ้น) SCENE_Y_SCALE = บีบความสูง
 const SCENE_BASE_Y = 28;
 const SCENE_Y_SCALE = 0.6;
 
-// ฉากหลังไม่มี props: memo ไว้ ไม่ต้องวาดใหม่ทุกครั้งที่หน้าอัปเดต
 const Scene = memo(function Scene() {
   return (
     <svg aria-hidden viewBox="0 0 160 90" preserveAspectRatio="xMidYMax slice" className="pointer-events-none absolute inset-0 h-full w-full">
-      {/* พระจันทร์ + ดาว */}
       <circle cx="140" cy="14" r="7.5" fill="#fff3c4" />
       <circle cx="137" cy="12" r="1.6" fill="#efdf9f" />
       <circle cx="142.5" cy="17" r="2.1" fill="#efdf9f" />
@@ -1122,7 +925,6 @@ const Scene = memo(function Scene() {
       ))}
 
       <g transform={`translate(0 ${SCENE_BASE_Y}) scale(1 ${SCENE_Y_SCALE}) translate(0 -62)`}>
-      {/* เมืองตึกสูงเงาดำ ยอดตึกมนเล็กน้อย */}
       {CITY.map((b, i) => {
         const top = CITY_BASE - b.h;
         const rr = Math.min(b.w / 2, 0.9);
@@ -1141,7 +943,6 @@ const Scene = memo(function Scene() {
         );
       })}
 
-      {/* ภูเขาม่วงยอดมนเล็กน้อย + เงาด้านขวา + หิมะบนยอด */}
       {MOUNTAINS.map((m, i) => {
         const s = mountainShape(m.px, m.py, m.hw);
         return (
@@ -1153,11 +954,9 @@ const Scene = memo(function Scene() {
         );
       })}
 
-      {/* เนินม่วงเข้ม */}
       <path d="M0 63 Q20 55 40 60 Q60 55 80 60 Q105 53 125 59 Q145 54 160 60 L160 72 L0 72Z" fill="#3a2a8c" />
 
 
-      {/* ต้นสน */}
       {PINES.map((p, i) => (
         <g key={`p${i}`}>
           <rect x={p.x - 0.6} y={64.5} width={1.2} height={3} fill="#1a3f6a" />
@@ -1165,7 +964,6 @@ const Scene = memo(function Scene() {
         </g>
       ))}
 
-      {/* ต้นไม้พุ่มกลม */}
       {ROUND_TREES.map((t, i) => (
         <g key={`t${i}`}>
           <rect x={t.x - 0.7} y={66 - t.r} width={1.4} height={t.r + 2} fill="#1a3f6a" />
@@ -1182,7 +980,6 @@ const Scene = memo(function Scene() {
   );
 });
 
-// หลุม/บ่อและรอยปะบนถนน (l = % จากซ้าย, t = % จากขอบบนของถนน, w/h = ขนาดเป็น cqh) วาดใต้รถ ไม่ขยับ
 const POTHOLES = [
   { l: 15, t: 66, w: 9, h: 2.6, r: -3 },
   { l: 42, t: 80, w: 10, h: 2.8, r: -2 },
@@ -1196,7 +993,6 @@ const PATCHES = [
 const RoadWear = memo(function RoadWear() {
   return (
     <div aria-hidden className="pointer-events-none absolute inset-x-0" style={{ top: `${ROAD_TOP}%`, bottom: 0, zIndex: 1 }}>
-      {/* เส้นประสีเหลืองกลางถนน (หยุดก่อนถึงเส้นชัยที่กว้าง 7% ทางขวา ไม่ให้ทับกัน) */}
       <span
         className="absolute"
         style={{
@@ -1235,7 +1031,6 @@ const RoadWear = memo(function RoadWear() {
   );
 });
 
-// เสาไฟข้างทาง: เสา + แขนโค้ง + โคมไฟ มีแสงนวลส่องลงถนน (k ใช้ทำ id ของ gradient ไม่ให้ซ้ำ)
 const StreetLamp = memo(function StreetLamp({ k }: { k: string }) {
   return (
     <svg viewBox="0 0 40 80" className="h-full w-full overflow-visible" aria-hidden>
@@ -1262,21 +1057,17 @@ const StreetLamp = memo(function StreetLamp({ k }: { k: string }) {
   );
 });
 
-const ROWS = 7; // จำนวนแถวซ้อนลึกบนถนนเส้นเดียว (ตายตัว: รถแต่ละคันอยู่แถว/เลเยอร์เดิมเสมอ ไม่ขยับเมื่อจำนวนทีมเพิ่ม)
+const ROWS = 7;
 
-// ขอบบนของถนน (% จากบนของลู่แข่ง) ค่าน้อย = ถนนขยายขึ้นไปด้านบนมากขึ้น (เดิม 40)
 const ROAD_TOP = 14;
-const ROAD_EDGE_BOTTOM = 100 - ROAD_TOP; // ขอบบนถนนวัดจากล่าง (%)
-const OBJ_BASE = ROAD_EDGE_BOTTOM - 2; // ฐานต้นไม้/เสาไฟ/ป้าย (%) อยู่ที่ขอบบนถนน
+const ROAD_EDGE_BOTTOM = 100 - ROAD_TOP;
+const OBJ_BASE = ROAD_EDGE_BOTTOM - 2;
 
-// % ของลู่ (แถวล่างสุดอยู่หน้าสุด) แถวคงที่ตามลำดับคัน ไม่ขึ้นกับจำนวนทีม และไม่เปลี่ยนตามอันดับ
-// กระจายเลนให้ห่างกันมากขึ้น: แถวหน้าสุดที่ 8% ถึงแถวหลังสุดที่ 68% ให้ตัวรถคันหลังสุดชิดขอบบนถนน (ขอบบนถนนอยู่ที่ 86%)
 const LANE_MIN = 8;
 const LANE_MAX = 68;
 const rowBottom = (idx: number) => LANE_MIN + ((idx % ROWS) * (LANE_MAX - LANE_MIN)) / (ROWS - 1);
 
-// มงกุฎ/ถ้วย: ชิ้นเดียวลอยเหนือหัวอันดับ 1 เมื่อเปลี่ยนอันดับจะค่อย ๆ เลื่อนไปหาหัวคันใหม่ (ใช้เรขาคณิตเดียวกับรถ + transition จังหวะเดียวกัน)
-function CrownMark({ idx, pct, trophy }: { idx: number; pct: number; trophy: boolean }) {
+function CrownMark({ idx, pct }: { idx: number; pct: number }) {
   return (
     <div
       aria-hidden
@@ -1285,14 +1076,14 @@ function CrownMark({ idx, pct, trophy }: { idx: number; pct: number; trophy: boo
     >
       <div className="absolute" style={{ left: "44%", top: "-84%", transform: "translateX(-50%)" }}>
         <span className="pg-crown block select-none" style={{ fontSize: "15cqh", lineHeight: 1, filter: GOLD_HEAD_FILTER }}>
-          {trophy ? "🏆" : "👑"}
+          👑
         </span>
       </div>
     </div>
   );
 }
 
-function Runner({ idx, pct, amount, anim, leader, winner, frozen }: { idx: number; pct: number; amount: number; anim: Anim | null; leader: boolean; winner: boolean; frozen: boolean }) {
+function Runner({ idx, pct, amount, anim, leader, frozen }: { idx: number; pct: number; amount: number; anim: Anim | null; leader: boolean; frozen: boolean }) {
   const color = COLORS[idx % COLORS.length];
   const rider = ANIMALS[idx % ANIMALS.length];
   const row = idx % ROWS;
@@ -1302,8 +1093,7 @@ function Runner({ idx, pct, amount, anim, leader, winner, frozen }: { idx: numbe
       className="pg-car absolute"
       style={{ left: `${pct}%`, transform: `translateX(-${pct}%)`, bottom: `${bottom}%`, height: "36cqh", zIndex: 10 + (ROWS - row) }}
     >
-      <Car idx={idx} kind={CAR_KINDS[idx % CAR_KINDS.length]} color={color} fallback={rider} anim={anim} gold={leader || winner} frozen={frozen} />
-      {/* ตัวเลขเงินอยู่ด้านหน้ารถ */}
+      <Car idx={idx} kind={CAR_KINDS[idx % CAR_KINDS.length]} color={color} fallback={rider} anim={anim} gold={leader} frozen={frozen} />
       <span
         aria-hidden
         className="pointer-events-none absolute select-none whitespace-nowrap font-extrabold text-white"
@@ -1327,21 +1117,17 @@ function Runner({ idx, pct, amount, anim, leader, winner, frozen }: { idx: numbe
   );
 }
 
-// เสาป้าย START ที่จุดเริ่มต้นถนน
 function StartSign() {
   return (
     <div aria-hidden className="pointer-events-none absolute select-none" style={{ left: "1.5%", bottom: `${OBJ_BASE - 2}%`, zIndex: 9, width: "24cqh", height: "36cqh", transform: "scale(0.85)", transformOrigin: "50% 100%" }}>
-      {/* เสา */}
       <div
         className="absolute"
         style={{ left: "50%", bottom: 0, width: "1.8cqh", height: "100%", transform: "translateX(-50%)", background: "#e6eaf5", border: "0.35cqh solid #14123a", borderRadius: "0.6cqh" }}
       />
-      {/* ฐานเสา */}
       <div
         className="absolute"
         style={{ left: "50%", bottom: "-0.8cqh", width: "6cqh", height: "1.8cqh", transform: "translateX(-50%)", background: "#14123a", borderRadius: "50%" }}
       />
-      {/* ป้าย */}
       <div
         className="absolute flex items-center justify-center font-extrabold"
         style={{
@@ -1366,7 +1152,6 @@ function StartSign() {
   );
 }
 
-// order = ลำดับการจัดวางด้วย CSS (flex order) ไม่ย้ายโหนดใน DOM จึงไม่ทำให้ transition/รูปหัวสะดุดตอนสลับอันดับไว ๆ
 function Chip({ booth, idx, rank, order, elRef }: { booth: Booth; idx: number; rank: number; order: number; elRef?: (el: HTMLDivElement | null) => void }) {
   const [broken, setBroken] = useState(false);
   return (
@@ -1412,7 +1197,6 @@ function Chip({ booth, idx, rank, order, elRef }: { booth: Booth; idx: number; r
           {(booth.members ?? []).join(" + ")}
         </span>
       </span>
-      {/* ป้ายกว้าง/สูงคงที่ ตัวเลขไล่ขึ้นแล้วป้ายไม่ขยายจนแถวขยับ/ลู่แข่งถูกบีบ */}
       <span className="shrink-0 whitespace-nowrap font-extrabold text-[#fff3a0]" style={{ fontVariantNumeric: "tabular-nums", display: "inline-block", textAlign: "right", fontSize: "2.4cqmin" }}>
         <Money amount={booth.amount} />
       </span>
@@ -1420,16 +1204,14 @@ function Chip({ booth, idx, rank, order, elRef }: { booth: Booth; idx: number; r
   );
 }
 
-const RANK_ROW = 3; // แถวละ 3 ใบ (3 + 3 + 1)
-const RANK_LINES = Math.ceil(TEAM_GROUPS.length / RANK_ROW); // จำนวนแถวคงที่
-const RANK_GAP = 1; // ระยะห่างระหว่างป้าย (cqmin)
-const CHIP_H_N = 6.4; // ความสูงป้ายคงที่ (cqmin)
-const CHIP_W = `calc((100cqw - 6cqw - ${(RANK_ROW - 1) * RANK_GAP}cqmin) / ${RANK_ROW})`; // ทุกป้ายกว้างเท่ากัน = 1 ช่องจาก RANK_ROW ช่องต่อแถว
+const RANK_ROW = 3;
+const RANK_LINES = Math.ceil(TEAM_GROUPS.length / RANK_ROW);
+const RANK_GAP = 1;
+const CHIP_H_N = 6.4;
+const CHIP_W = `calc((100cqw - 6cqw - ${(RANK_ROW - 1) * RANK_GAP}cqmin) / ${RANK_ROW})`;
 const CHIP_H = `${CHIP_H_N}cqmin`;
-const BOARD_H = `${CHIP_H_N * RANK_LINES + RANK_GAP * (RANK_LINES - 1) + 0.6}cqmin`; // ความสูงแผงคงที่ตามจำนวนแถว (+เงา) อันดับเปลี่ยนแล้วลู่แข่งไม่ถูกบีบ
+const BOARD_H = `${CHIP_H_N * RANK_LINES + RANK_GAP * (RANK_LINES - 1) + 0.6}cqmin`;
 
-// แผงอันดับ: ตำแหน่งตายตัว 3 บรรทัด (3 + 3 + 1) เมื่ออันดับเปลี่ยน การ์ดจะเลื่อนไปที่ใหม่อย่างนุ่มนวล (FLIP)
-// โหนดใน DOM เรียงคงที่ (ตามคัน) แล้วจัดตำแหน่งด้วย CSS order เพื่อไม่ให้ React ย้ายโหนด (การย้ายโหนดทำให้ transition ถูกตัดและหน้าจอกระพริบ)
 function RankBoard({ items }: { items: { booth: Booth; idx: number; rank: number }[] }) {
   const els = useRef<Map<string, HTMLDivElement>>(new Map());
   const last = useRef<Map<string, { x: number; y: number; slot: number }>>(new Map());
@@ -1445,7 +1227,6 @@ function RankBoard({ items }: { items: { booth: Booth; idx: number; rank: number
       next.set(it.booth.id, { x, y, slot });
       const old = last.current.get(it.booth.id);
       if (!old || reduce || old.slot === slot) return;
-      // ตำแหน่งที่ตาเห็นอยู่ตอนนี้ = ตำแหน่งเดิมใน layout + ระยะที่ transition กำลังเลื่อนค้างอยู่ (ถ้าสลับซ้อนกลางทางจะต่อจากจุดเดิม ไม่กระโดด)
       let tx = 0;
       let ty = 0;
       try {
@@ -1461,14 +1242,13 @@ function RankBoard({ items }: { items: { booth: Booth; idx: number; rank: number
       if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
       el.style.transition = "none";
       el.style.transform = `translate(${dx}px, ${dy}px)`;
-      void el.offsetWidth; // บังคับให้เบราว์เซอร์จับตำแหน่งเริ่มต้นก่อนเริ่มเลื่อน
+      void el.offsetWidth;
       el.style.transition = "transform 0.8s cubic-bezier(0.22, 1, 0.36, 1)";
       el.style.transform = "";
     });
     last.current = next;
   });
 
-  // เรียงโหนดตามคัน (คงที่) ส่วนตำแหน่งบนจอใช้ order = slot * 2
   const nodes = items
     .map((it, slot) => ({ it, slot }))
     .sort((a, b) => a.it.idx - b.it.idx)
@@ -1507,13 +1287,11 @@ export default function GamePage() {
   const [pwBusy, setPwBusy] = useState(false);
   const [booths, setBooths] = useState<Booth[] | null>(null);
   const [moving, setMoving] = useState<Map<string, Anim>>(new Map());
-  const [targetStr, setTargetStr] = useState("");
-  const [luckTotal, setLuckTotal] = useState<number | null>(null); // ยอดตั๋ว Lucky Draw (อนุมัติแล้ว) เท่ากับการ์ด "ตั๋ว Lucky Draw" ในหน้า admin (summary.lucky.amount จาก /api/admin/summary)
-  const demo = useDemoRace(); // DEMO: ลบบรรทัดนี้
+  const [luckTotal, setLuckTotal] = useState<number | null>(null);
   const fetching = useRef(false);
   const prev = useRef<Map<string, number> | null>(null);
   const timers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const bests = useRef<Map<string, { amt: number; p: number }>>(new Map()); // ตำแหน่งไกลสุดที่แต่ละคันเคยไปถึง
+  const bests = useRef<Map<string, { amt: number; p: number }>>(new Map());
 
   const load = useCallback(async () => {
     if (fetching.current) return;
@@ -1531,7 +1309,6 @@ export default function GamePage() {
         setNote("โหลดข้อมูลไม่ได้ กำลังลองใหม่...");
         return;
       }
-      // amount = เงินที่ยิงบาร์โค้ด / cashAmount = เงินสดที่รับหน้างาน (คืนเงินสด/คืนตั๋วแล้วไม่นับ) รถวิ่งตามยอดรวมสองอย่าง
       const scans = (await res.json()) as { booths?: { id: string; name: string; kind?: string; amount?: number; cashAmount?: number }[] };
       const list: Booth[] = (scans.booths ?? [])
         .filter((b) => b.kind !== "paper")
@@ -1542,7 +1319,6 @@ export default function GamePage() {
           return { id: b.id, name: b.name, amount: n };
         });
 
-      // ซุ้มไหนยอดเพิ่ม -> ให้รถคันนั้นเคลื่อนที่ (สุ่มแอนิเมชันใหม่ทุกครั้งที่ยอดเพิ่ม)
       const before = prev.current;
       if (before) {
         for (const b of list) {
@@ -1585,12 +1361,12 @@ export default function GamePage() {
   }, [load]);
 
   useEffect(() => {
-    if (gate !== "ok" || demo.active) return; // DEMO: เดิมคือ if (gate !== "ok") return;
+    if (gate !== "ok") return;
     const t = setInterval(() => {
-      if (!document.hidden) load(); // แท็บถูกซ่อนอยู่ไม่ต้องดึงข้อมูล
+      if (!document.hidden) load();
     }, POLL_MS);
     return () => clearInterval(t);
-  }, [gate, load, demo.active]); // DEMO: เดิมคือ [gate, load]
+  }, [gate, load]);
 
   useEffect(() => {
     const tm = timers.current;
@@ -1601,22 +1377,8 @@ export default function GamePage() {
 
   useEffect(() => {
     document.title = "แข่งยอดขาย · Payday Park";
-    try {
-      const v = localStorage.getItem(TARGET_KEY);
-      if (v) setTargetStr(v);
-    } catch {}
   }, []);
 
-  function changeTarget(raw: string) {
-    const v = raw.replace(/[^\d]/g, "").slice(0, 9);
-    setTargetStr(v);
-    try {
-      if (v) localStorage.setItem(TARGET_KEY, v);
-      else localStorage.removeItem(TARGET_KEY);
-    } catch {}
-  }
-
-  // กด F สลับเต็มหน้าจอ
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
@@ -1656,35 +1418,31 @@ export default function GamePage() {
     setPwBusy(false);
   }
 
-  const raceBooths = demo.active ? demo.booths : booths; // DEMO: เดิมใช้ booths ตรง ๆ (ลบบรรทัดนี้ แล้วแก้ raceBooths ใน view เป็น booths)
-  const raceMoving = demo.active ? demo.moving : moving; // DEMO: ลบบรรทัดนี้ แล้วแก้ raceMoving ใน Runner เป็น moving
-  const target = demo.active ? DEMO_GOAL : Number(targetStr) || 0; // DEMO: เดิมคือ Number(targetStr) || 0
-
   const view = useMemo(() => {
-    const list = makeTeams(raceBooths ?? []);
+    const list = makeTeams(booths ?? []);
     const max = list.reduce((m, b) => Math.max(m, b.amount), 0);
-    const total = (raceBooths ?? []).reduce((sum, b) => sum + b.amount, 0); // ยอดรวมของทุกซุ้ม
+    const total = (booths ?? []).reduce((sum, b) => sum + b.amount, 0);
     const sorted = [...list].sort((a, b) => b.amount - a.amount);
     const rankOf = (b: Booth) => sorted.findIndex((s) => s.amount === b.amount) + 1;
     const leaderId = max > 0 ? sorted[0].id : null;
-    const winner = target > 0 ? sorted.find((b) => b.amount >= target) ?? null : null;
-    const goal = target > 0 ? target : autoGoal(max);
+    const goal = autoGoal(max);
+    const place = (amount: number) =>
+      amount <= BASE_GOAL
+        ? (BASE_P * amount) / BASE_GOAL
+        : Math.min(1, BASE_P + ((1 - BASE_P) * (amount - BASE_GOAL)) / (goal - BASE_GOAL));
     const progress = (b: Booth) => {
-      const raw = Math.min(1, b.amount / goal);
-      // อันดับ 1 (ที่ยังไม่ชนะ) วิ่งนำห่างจากอันดับ 2 มากกว่าสัดส่วนจริง ให้เห็นชัดว่านำ
-      if (b.id !== leaderId || winner || sorted.length < 2) return raw;
-      const second = Math.min(1, sorted[1].amount / goal);
-      const lead = raw - second;
+      const raw = place(b.amount);
+      if (b.id !== leaderId || sorted.length < 2 || raw >= BASE_P) return raw;
+      const lead = raw - place(sorted[1].amount);
       if (lead <= 0) return raw;
-      const boosted = second + lead * LEAD_BOOST + LEAD_PAD;
-      return Math.max(raw, Math.min(LEAD_MAX, boosted));
+      return Math.min(BASE_P, raw + Math.min(LEAD_PAD, lead * LEAD_BOOST));
     };
-    return { list, sorted, rankOf, leaderId, winner, progress, goal, total };
-  }, [raceBooths, target]);
+    return { list, sorted, rankOf, leaderId, progress, goal, total };
+  }, [booths]);
 
-  const cold = useColdWind(view.list.map((b) => b.id), gate === "ok", demo.active);
-  const frozenIds: ReadonlySet<string> = view.winner ? NO_FROZEN : cold.frozen; // มีผู้ชนะแล้วไม่แช่แข็ง
-  const showWind = cold.wind && !view.winner;
+  const cold = useColdWind(view.list.map((b) => b.id), gate === "ok");
+  const frozenIds = cold.frozen;
+  const showWind = cold.wind;
 
   const shell = `min-h-screen overflow-x-clip bg-[#0b0a12] text-white [color-scheme:dark] ${appFont.className}`;
 
@@ -1730,19 +1488,16 @@ export default function GamePage() {
     );
   }
 
-  // รถวิ่งไปข้างหน้าอย่างเดียว: จำตำแหน่งไกลสุดที่เคยไปถึง ไม่ถอยกลับเมื่อคันตามมาทัน / เป้าอัตโนมัติเปลี่ยนขั้น
-  // (ยกเว้นยอดจริงลดลง เช่น คืนเงินสด/คืนตั๋ว หรือข้อมูลถูกแก้/ล้าง จึงเริ่มนับใหม่จากตำแหน่งปัจจุบัน = รถถอยตามยอด)
   const places = view.list.map((b, i) => {
-    const key = `${demo.active ? "demo" : "live"}-${b.id}`; // DEMO: เดิมคือ const key = b.id;
-    const startOff = i * 3; // จุดสตาร์ทของแต่ละคันขยับไปด้านหน้าเรียงกันไป (%)
+    const key = b.id;
+    const startOff = i * 3;
     const pNow = Math.max(0, Math.min(1, view.progress(b)));
     const old = bests.current.get(key);
-    // ติดน้ำแข็ง: ค้างที่ตำแหน่งเดิม (ยอดยังอัปเดตตามจริง) ละลายแล้วค่อยวิ่งไปตามยอดตัวเอง
     const nb = !old || b.amount < old.amt ? { amt: b.amount, p: pNow } : { amt: b.amount, p: frozenIds.has(b.id) ? old.p : Math.max(old.p, pNow) };
     bests.current.set(key, nb);
     return startOff + nb.p * (100 - startOff);
   });
-  const crownId = view.winner?.id ?? view.leaderId;
+  const crownId = view.leaderId;
   const crownIdx = crownId ? view.list.findIndex((b) => b.id === crownId) : -1;
 
   return (
@@ -1760,14 +1515,6 @@ export default function GamePage() {
           0% { transform: translateY(0) rotate(-8deg); }
           100% { transform: translateY(-8%) rotate(8deg); }
         }
-        @keyframes pgFall {
-          0% { transform: translateY(-10vh) rotate(0deg); opacity: 1; }
-          100% { transform: translateY(110vh) rotate(360deg); opacity: 0.9; }
-        }
-        @keyframes pgBanner {
-          0% { transform: scale(0.95); }
-          100% { transform: scale(1.05); }
-        }
         @keyframes pgEmber {
           0% { transform: translate(0, 0) scale(0.6); opacity: 1; }
           15% { transform: translate(calc(var(--dx) * 0.1), calc(var(--dy) * 0.1)) scale(1.15); opacity: 1; }
@@ -1783,7 +1530,6 @@ export default function GamePage() {
           100% { transform: rotate(4deg); }
         }
         .pg-lantern { animation: pgLantern 2.2s ease-in-out infinite alternate; }
-        /* รั้วใต้ถนน: ลายรั้วซ้ำแนวนอน */
         .pg-fence {
           height: 7.5cqh;
           background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 20'%3E%3Cg fill='%239b8de6'%3E%3Crect x='0' y='6' width='12' height='1.6' rx='.8'/%3E%3Crect x='0' y='12' width='12' height='1.6' rx='.8'/%3E%3Crect x='4.6' y='2.5' width='2.8' height='16.5' rx='1.2'/%3E%3Ccircle cx='6' cy='2.5' r='1.9'/%3E%3C/g%3E%3C/svg%3E") 0 100% / auto 100% repeat-x;
@@ -1792,7 +1538,6 @@ export default function GamePage() {
           background: linear-gradient(180deg, #1a1450 0%, #2b1f74 40%, #4632a4 100%);
         }
         .pg-twinkle { animation: pgTwinkle 2.4s ease-in-out infinite alternate; }
-        /* พื้นเขียวมิ้นต์ ขอบบนเป็นหญ้าหยัก + หยดย้อยลงมา */
         .pg-ground {
           position: absolute;
           left: 0;
@@ -1860,11 +1605,6 @@ export default function GamePage() {
           0%, 40%, 100% { transform: translateX(0) rotate(0deg) scale(1, 1); }
           12% { transform: translateX(-8%) rotate(-9deg) scale(1.06, 0.94); }
         }
-        @keyframes pgFlip {
-          0%, 100% { transform: scaleX(1); }
-          50% { transform: scaleX(0.2); }
-        }
-        /* ปืนของเล่นข้างหัวอันดับ 1: ปรากฏเร็วแบบเด้ง จางหายช้า ๆ ตอนเสียอันดับ */
         .pg-gun {
           position: absolute;
           pointer-events: none;
@@ -1882,12 +1622,8 @@ export default function GamePage() {
         .pg-bill { position: absolute; line-height: 1; opacity: 0; animation: pgBill 0.75s ease-out infinite; }
         .pg-bill-near { animation-name: pgBillNear; }
         .pg-bill-far { animation-name: pgBillFar; }
-        .pg-flip { transform-box: fill-box; transform-origin: center; animation: pgFlip 0.4s linear infinite; }
-        /* มงกุฎเลื่อนตามรถ/เลื่อนไปหาหัวอันดับใหม่ ด้วยจังหวะเดียวกับรถ */
         .pg-crownmove { transition: left 2.4s cubic-bezier(0.25, 0.8, 0.25, 1), transform 2.4s cubic-bezier(0.25, 0.8, 0.25, 1), bottom 2.4s cubic-bezier(0.25, 0.8, 0.25, 1); }
-        /* หัวอันดับ 1 ขยาย/กลับขนาดเดิมแบบนุ่ม ๆ */
         .pg-head { transition: transform 1s cubic-bezier(0.37, 0, 0.2, 1); }
-        /* ยกล้อ: ตอนลงใช้เวลานานและนุ่ม (ease-in-out) ตอนยกขึ้นเร็วกว่า */
         .pg-tilt {
           transform: rotate(0deg);
           transition: transform 1.5s cubic-bezier(0.37, 0, 0.2, 1);
@@ -1907,7 +1643,6 @@ export default function GamePage() {
           animation: pgPuff 0.9s ease-out infinite;
           pointer-events: none;
         }
-        /* ไฟติด: ตอนดับค่อย ๆ หรี่และหดลง (1.6s) ตอนติดขึ้นเร็ว */
         .pg-fire {
           opacity: 0;
           transform: scale(0.35);
@@ -1918,7 +1653,6 @@ export default function GamePage() {
           transform: scale(1);
           transition: opacity 0.2s ease-out, transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
         }
-        /* วงส้มรอบล้อ: ตอนไฟจะดับ สว่างขึ้นและหนาขึ้นก่อน แล้วค่อย ๆ จางและหดลงอย่างนุ่มนวล */
         .pg-ring {
           opacity: 0;
           transform: scale(0.35);
@@ -1935,7 +1669,6 @@ export default function GamePage() {
           45% { opacity: 1; transform: scale(1.04); stroke: #ffd54a; stroke-width: 2.6; }
           100% { opacity: 0; transform: scale(0.35); stroke: #ff8a1f; stroke-width: 1; }
         }
-        /* ลมหนาว: เส้นลม/เกล็ดหิมะพัดจากขวาไปซ้าย + แสงฟ้าจาง ๆ ทั้งจอ */
         @keyframes pgWind {
           0% { transform: translateX(0); opacity: 0; }
           10% { opacity: 1; }
@@ -1956,7 +1689,6 @@ export default function GamePage() {
         .pg-windline { position: absolute; left: 100%; height: 0.5cqmin; border-radius: 1cqmin; background: linear-gradient(90deg, transparent, rgba(255,255,255,0.9), rgba(180,230,255,0.6), transparent); animation: pgWind 1.3s linear infinite; }
         .pg-windflake { position: absolute; left: 100%; line-height: 1; animation: pgWindFlake 2.2s linear infinite; }
         .pg-windshade { background: linear-gradient(270deg, rgba(160,220,255,0.3), rgba(160,220,255,0) 70%); animation: pgWindShade 4.5s ease-in-out both; }
-        /* ก้อนน้ำแข็ง: ตอนแข็งเด้งเข้าเร็ว ตอนละลายจางและยุบลงช้า ๆ */
         .pg-ice {
           opacity: 0;
           transform: translateY(8%) scale(0.85);
@@ -1981,16 +1713,9 @@ export default function GamePage() {
           animation: pgCore 0.22s ease-in-out infinite alternate;
         }
         .pg-crown { animation: pgCrown 0.8s ease-in-out infinite alternate; }
-        .pg-sign-wrap { filter: drop-shadow(0 0.8cqmin 0 #7a1500); }
-        .pg-sign {
-          background: linear-gradient(180deg, #ff7a1f 0%, #ff4a14 55%, #e03a0e 100%);
-          clip-path: polygon(3% 0, 97% 0, 100% 50%, 97% 100%, 3% 100%, 0 50%);
-        }
-        .pg-confetti { position: absolute; top: 0; z-index: 40; pointer-events: none; animation: pgFall linear infinite; }
-        .pg-banner { animation: pgBanner 0.7s ease-in-out infinite alternate; }
 
         @media (prefers-reduced-motion: reduce) {
-          .pg-twinkle, .pg-lantern, .pg-puff, .pg-crown, .pg-confetti, .pg-banner, .pg-ember, .pg-core, .pg-bill, .pg-recoil, .pg-flip, .pg-ring, .pg-windline, .pg-windflake, .pg-windshade { animation: none; }
+          .pg-twinkle, .pg-lantern, .pg-puff, .pg-crown, .pg-ember, .pg-core, .pg-bill, .pg-recoil, .pg-ring, .pg-windline, .pg-windflake, .pg-windshade { animation: none; }
           .pg-car, .pg-gun, .pg-gun-on, .pg-crownmove, .pg-head, .pg-tilt, .pg-lift, .pg-fire, .pg-fire-on, .pg-ice, .pg-ice-on { transition: none; }
         }
       `}</style>
@@ -2000,20 +1725,6 @@ export default function GamePage() {
 
         <Scene />
         <div aria-hidden className="pg-ground" />
-
-        {demo.active && <DemoBadge />} {/* DEMO: ลบบรรทัดนี้ */}
-
-        {view.winner &&
-          Array.from({ length: 22 }, (_, i) => (
-            <span
-              key={i}
-              aria-hidden
-              className="pg-confetti"
-              style={{ left: `${(i * 47) % 100}%`, fontSize: `${3 + (i % 3)}cqmin`, animationDuration: `${4 + (i % 5)}s`, animationDelay: `${-(i * 0.7) % 6}s` } as CSSProperties}
-            >
-              {CONFETTI[i % CONFETTI.length]}
-            </span>
-          ))}
 
         {showWind && (
           <>
@@ -2039,8 +1750,7 @@ export default function GamePage() {
           </>
         )}
 
-        <div className="absolute inset-0 z-10 flex flex-col" style={{ padding: "2.5cqh 0 1cqh", gap: "1.5cqh" }}>
-          {/* ป้ายหัวข้อ */}
+        <div className="absolute inset-0 z-10 flex flex-col" style={{ padding: "2.5cqh 0 3.5cqh", gap: "1.5cqh" }}>
           <header className="flex shrink-0 flex-col items-center" style={{ gap: "1.2cqh", padding: "0 3cqw" }}>
             <div className="flex flex-wrap items-center justify-center" style={{ gap: "1.4cqmin" }}>
               {[
@@ -2065,17 +1775,10 @@ export default function GamePage() {
               ))}
             </div>
             <div className="font-bold text-white" style={{ fontSize: "2.4cqmin", padding: "0.4cqmin 2.6cqmin", background: "#1b1470", borderRadius: "1.6cqmin", boxShadow: "0 0.4cqmin 0 rgba(0,0,0,0.35)" }}>
-              {target > 0 ? `เส้นชัย ฿${baht(target)}` : `เป้าอัตโนมัติ ฿${baht(view.goal)}`}
+              {`เป้าอัตโนมัติ ฿${baht(view.goal)}`}
             </div>
           </header>
 
-          {view.winner && (
-            <div className="pg-banner pointer-events-none absolute left-1/2 z-30 -translate-x-1/2 whitespace-nowrap font-extrabold text-white" style={{ top: "20cqh", fontSize: "4.4cqmin", padding: "0.8cqmin 4cqmin", background: "#ff6a1f", borderRadius: "1.6cqmin", boxShadow: "0 0.7cqmin 0 #8d1d00", textShadow: "0 0.4cqmin 0 #a3260a" }}>
-              🏆 {view.winner.name} ชนะ! 🏆
-            </div>
-          )}
-
-          {/* ลู่แข่ง (ถนนเส้นเดียว ทุกตัววิ่งบนเลนเดียวกัน ใครยอดสูงอยู่ไกลกว่า) ถนนอยู่นิ่ง */}
           <div className="relative min-h-0 flex-1" style={{ containerType: "size" }}>
             {view.list.length === 0 ? (
               <p className="pt-10 text-center font-bold text-[#3b2a63]" style={{ fontSize: "3cqmin" }}>
@@ -2086,7 +1789,6 @@ export default function GamePage() {
                 <div className="pg-road absolute inset-x-0" style={{ top: `${ROAD_TOP}%`, bottom: 0, borderRadius: 0 }} />
                 <RoadWear />
                 <div className="pg-finish absolute" style={{ top: `${ROAD_TOP - 2}%`, bottom: 0, right: 0, width: "7%" }} />
-                {/* ต้นไม้ที่ขอบบนของถนน เห็นลำต้นตั้งบนถนน (ต้นใหญ่ซ้าย ต้นเล็กขวา) อยู่หลังรถ */}
                 <div aria-hidden className="pointer-events-none absolute" style={{ left: "28%", bottom: `${OBJ_BASE}%`, height: "32cqh", aspectRatio: "60 / 63", transform: "translateX(-50%)", zIndex: 3 }}>
                   <Tree />
                 </div>
@@ -2102,7 +1804,6 @@ export default function GamePage() {
                   </div>
                 ))}
                 <StartSign />
-                {/* รั้วและพุ่มไม้ใต้ถนน */}
                 <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0" style={{ height: "10cqh", zIndex: 30 }}>
                   <div className="pg-fence absolute inset-x-0 bottom-0" />
                   {[5, 21, 40, 57, 76, 92].map((l, i) => (
@@ -2117,47 +1818,22 @@ export default function GamePage() {
                 <div className="absolute inset-y-0" style={{ left: "1%", right: "7%" }}>
                   {view.list.map((b, i) => (
                     <Runner
-                      key={`${demo.active ? "demo" : "live"}-${b.id}`} /* DEMO: เดิมคือ key={b.id} (key นี้ทำให้ตำแหน่งรถรีเซ็ตเมื่อสลับโหมดทดสอบ) */
+                      key={b.id}
                       idx={i}
                       pct={places[i]}
                       amount={b.amount}
-                      anim={frozenIds.has(b.id) ? null : (b.ids ?? [b.id]).map((x) => raceMoving.get(x)).filter((a): a is Anim => a !== undefined).sort((a, z) => z.n - a.n)[0] ?? null}
-                      leader={view.leaderId === b.id && !view.winner}
-                      winner={view.winner?.id === b.id}
+                      anim={frozenIds.has(b.id) ? null : (b.ids ?? [b.id]).map((x) => moving.get(x)).filter((a): a is Anim => a !== undefined).sort((a, z) => z.n - a.n)[0] ?? null}
+                      leader={view.leaderId === b.id}
                       frozen={frozenIds.has(b.id)}
                     />
                   ))}
-                  {crownIdx >= 0 && <CrownMark idx={crownIdx} pct={places[crownIdx]} trophy={!!view.winner} />}
+                  {crownIdx >= 0 && <CrownMark idx={crownIdx} pct={places[crownIdx]} />}
                 </div>
               </>
             )}
           </div>
 
-          {/* อันดับ */}
           <RankBoard items={view.sorted.map((b) => ({ booth: b, idx: view.list.indexOf(b), rank: view.rankOf(b) }))} />
-
-          {/* ตั้งเส้นชัย (จางจนกว่าจะเอาเมาส์ไปชี้) */}
-          <div className="flex shrink-0 items-center justify-center gap-2 opacity-40 transition hover:opacity-100 focus-within:opacity-100" style={{ fontSize: "1.8cqmin", padding: "0 3cqw" }}>
-            <label htmlFor="pg-target" className="font-semibold text-[#3b2a63]">
-              เส้นชัย (บาท)
-            </label>
-            <input
-              id="pg-target"
-              type="text"
-              inputMode="numeric"
-              value={targetStr ? baht(Number(targetStr)) : ""}
-              onChange={(e) => changeTarget(e.target.value)}
-              placeholder="ไม่ตั้ง = เป้าอัตโนมัติ"
-              className="w-48 rounded-lg border border-[#3b2a63]/30 bg-white/90 px-3 py-1 text-[#3b2a63] outline-none focus:border-[#3b2a63]"
-            />
-            {targetStr && (
-              <button type="button" onClick={() => changeTarget("")} className="rounded-lg bg-[#3b2a63] px-3 py-1 font-semibold text-white">
-                ล้าง
-              </button>
-            )}
-            <span className="text-[#3b2a63]/70">กด F เต็มจอ</span>
-            <DemoControls demo={demo} /> {/* DEMO: ลบบรรทัดนี้ */}
-          </div>
         </div>
 
         {note && (
