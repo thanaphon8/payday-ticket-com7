@@ -1654,6 +1654,25 @@ export default function SpinPage() {
           background: radial-gradient(circle, #fffbe0 0%, #ffd54a 35%, rgba(255, 180, 0, 0) 70%);
           animation: pdFlash 0.5s ease-out forwards;
         }
+        /* วงออร่าสีทองตอนค้อนกระทบปุ่ม: ขยายออกแล้วจางหาย (delay + เวลา ต้องไม่เกิน 860ms ที่ quake แสดงอยู่) */
+        @keyframes pdAura {
+          0% { opacity: 0; transform: scale(0.15); }
+          15% { opacity: 1; }
+          100% { opacity: 0; transform: scale(1); }
+        }
+        .pd-aura {
+          position: absolute;
+          left: 50%;
+          top: 50%;
+          width: 380px;
+          height: 380px;
+          margin: -190px 0 0 -190px;
+          border-radius: 50%;
+          border: 8px solid #ffd54a;
+          background: radial-gradient(circle, rgba(255, 213, 74, 0) 45%, rgba(255, 205, 60, 0.45) 100%);
+          box-shadow: 0 0 28px 6px rgba(255, 200, 61, 0.85), inset 0 0 24px rgba(255, 244, 176, 0.8);
+          animation: pdAura 0.6s ease-out both;
+        }
         .pd-shard {
           position: absolute;
           left: 50%;
@@ -1899,7 +1918,7 @@ export default function SpinPage() {
           .pd-btn-red, .pd-btn-red::before, .pd-btn-red::after, .pd-reel-stop, .pd-strip, .pd-shake, .pd-rumble, .pd-kick-a, .pd-kick-b, .pd-batch-wrap, .pd-zap, .pd-bulb, .pd-lamp, .pd-jackpot, .pd-wash, .pd-wash::before, .pd-quake, .pd-quake-win, .pd-bokeh-dot, .pd-gold-frame::before, .pd-toast { animation: none; }
           .pd-half-l { animation: none; transform: translate(-6px, 12px) rotate(13deg); }
           .pd-half-r { animation: none; transform: translate(6px, 12px) rotate(-13deg); }
-          .pd-hammer, .pd-shard, .pd-boom { display: none; }
+          .pd-hammer, .pd-shard, .pd-aura, .pd-boom { display: none; }
           .pd-btn-red:hover:not(:disabled), .pd-btn-red:active:not(:disabled) { transform: none; }
         }
       `}</style>
@@ -2177,6 +2196,9 @@ export default function SpinPage() {
                           {quake && (
                             <div aria-hidden className="pointer-events-none absolute inset-0 z-20">
                               <span className="pd-flash" />
+                              {[0, 120, 240].map((ms) => (
+                                <span key={ms} className="pd-aura" style={{ animationDelay: `${ms}ms` }} />
+                              ))}
                               {SHARDS.map((p, i) => (
                                 <span
                                   key={i}
