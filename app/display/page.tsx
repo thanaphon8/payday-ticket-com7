@@ -1,15 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { Prompt } from "next/font/google";
 
 const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600", "700", "800"] });
 
-const SHOW_MAX = 120; // จำนวนตั๋วสูงสุดที่วาดในโหล (ตัวเลขรวมนับจริงทั้งหมด)
+const SHOW_MAX = 70; // จำนวนตั๋วสูงสุดที่วาดในโหล (ตัวเลขรวมนับจริงทั้งหมด)
 const JAR_COLS = 7; // จำนวนตั๋วต่อ 1 ชั้นในโหล
 const JAR_ROW_MAX = 5; // ระยะห่างชั้นสูงสุด (% ของความสูงโหล) ตอนตั๋วน้อย
 const JAR_FILL = 20; // ตอนตั๋วเยอะ กองจะสูงถึงกี่ % ของโหล
 const TICKET_W = 13; // ความกว้างตั๋ว (% ของความกว้างโหล)
+const JAR_H = 138.5; // ความสูงโหล (cqw) = เวที 177.78 ลบส่วนล่าง 31, padding 3 และฝา 5.3 (ใช้แปลง % เป็นระยะเลื่อนตั๋ว)
+const FPS_WAIT_MS = 4000; // รอตั๋วตอนเปิดหน้าหล่นเสร็จก่อนเริ่มวัดความลื่น
+const FPS_WINDOW_MS = 2000; // วัดความลื่นช่วงละกี่ ms
+const FPS_WINDOWS = 12; // วัดกี่ช่วงแล้วเลิก (ครอบคลุมการเขย่าโหล 2 รอบ)
+const FPS_BAD_WINDOWS = 2; // กระตุกกี่ช่วงจึงเปิดโหมดประหยัด
 const POLL_MS = 2000; // ดึงข้อมูลสดทุกกี่ ms
 const FETCH_TIMEOUT_MS = 10000; // ดึงข้อมูลนานเกินกี่ ms ให้ยกเลิก
 const TOAST_MS = 3500; // ป้าย "+N ใบใหม่" แสดงกี่ ms
@@ -248,7 +253,7 @@ const FLOATERS = [
   { l: 80.5, t: 5, w: 16, r: 18, o: 1, z: 25 },
 ];
 // ประกายไฟลอยขึ้นจากด้านล่าง (l = %, s = cqw, u = วินาทีต่อรอบ, d = หน่วง)
-const EMBERS = Array.from({ length: 16 }, (_, i) => ({
+const EMBERS = Array.from({ length: 8 }, (_, i) => ({
   l: (i * 37) % 100,
   s: 0.8 + ((i * 7) % 5) * 0.35,
   u: 7 + ((i * 3) % 6),
@@ -280,6 +285,173 @@ function useCountUp(target: number, ms = 900) {
 // ขนาดตัวเลขในช่องสรุป (cqw) ลดลงตามจำนวนหลัก
 const statFs = (text: string) => (text.length <= 3 ? 9 : text.length <= 5 ? 7 : 5.4);
 
+// นาฬิกานับถอยหลัง อัปเดตทุกวินาที (แยกออกมา จะได้ไม่วาดทั้งหน้าใหม่ทุกวินาที)
+const Countdown = memo(function Countdown() {
+  const [now, setNow] = useState(0); // 0 = ยังไม่ได้อ่านเวลา (อ่านเฉพาะฝั่งเบราว์เซอร์)
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const left = now === 0 ? 0 : Math.max(0, END_AT - now);
+  const cd = [
+    { v: Math.floor(left / 86400000), l: "วัน" },
+    { v: Math.floor(left / 3600000) % 24, l: "ชั่วโมง" },
+    { v: Math.floor(left / 60000) % 60, l: "นาที" },
+    { v: Math.floor(left / 1000) % 60, l: "วินาที" },
+  ];
+  return (
+    <>
+      {now === 0 || left > 0 ? (
+        <div className="flex items-start justify-center" style={{ gap: "0.6cqw" }}>
+          {cd.flatMap((c, i) => [
+            <div key={c.l} className="flex flex-col items-center" style={{ width: "15cqw" }}>
+              <span key={c.v} className="pd-tick inline-block">
+                <SegNumber value={String(c.v).padStart(2, "0")} />
+              </span>
+              <p className="font-bold leading-none text-[#ffe9a0]" style={{ fontSize: "3cqw", marginTop: "1.6cqw" }}>
+                {c.l}
+              </p>
+            </div>,
+            i < 3 ? (
+              <span key={`c${i}`} aria-hidden className="flex flex-col items-center" style={{ width: "2.6cqw" }}>
+                <span className="pd-chev font-extrabold leading-none text-[#ffe680]" style={{ fontSize: "9cqw", height: "10cqw" }}>
+                  :
+                </span>
+                <span className="bg-[#ffd54a]/70" style={{ width: "0.3cqw", height: "3cqw", marginTop: "1.6cqw" }} />
+              </span>
+            ) : null,
+          ])}
+        </div>
+      ) : (
+        <p className="font-extrabold text-[#ffe27a]" style={{ fontSize: "8cqw" }}>
+          หมดเวลาแล้ว
+        </p>
+      )}
+    </>
+  );
+});
+
+// ช่องสรุปตัวเลขด้านล่าง
+const StatCard = memo(function StatCard({ icon, title, target, unit }: { icon: "people" | "ticket"; title: string; target: number | undefined; unit: string }) {
+  const shown = useCountUp(target ?? 0);
+  const text = target === undefined ? "___" : shown.toLocaleString("th-TH");
+  return (
+    <div className="pd-flat flex min-w-0 flex-col items-center justify-center text-center" style={{ padding: "1cqw 0.8cqw" }}>
+      {icon === "people" ? <PeopleIcon /> : <TicketIcon />}
+      <p className="whitespace-nowrap font-bold text-[#fff1c4]" style={{ fontSize: "2.45cqw", marginTop: "1cqw" }}>
+        {title}
+      </p>
+      <p className="flex items-baseline justify-center font-extrabold leading-none text-[#ffd54a]" style={{ gap: "1.6cqw", height: "11cqw", marginTop: "0.5cqw", alignItems: "center" }}>
+        <span key={target ?? "none"} className="pd-pop inline-block" style={{ fontSize: `${statFs(text)}cqw`, fontVariantNumeric: "tabular-nums" }}>
+          {text}
+        </span>
+        <span style={{ fontSize: "5.4cqw" }}>{unit}</span>
+      </p>
+    </div>
+  );
+});
+
+// ตั๋ว 1 ใบในโหล (n = จำนวนตั๋วในโหล)
+const JarTicketView = memo(function JarTicketView({ t, n, shakeN, lite }: { t: JarTicket; n: number; shakeN: number; lite: boolean }) {
+  const s = ticketStyle(t.code, t.slot, n);
+  const tossed = shakeN > t.born; // เคยโดนเขย่าตั้งแต่ตั๋วใบนี้โผล่มา
+  const delay = t.mode === "fall" ? t.delay : s.delay; // ตั๋วใหม่หล่นเรียงทีละใบ / ตั๋วตอนเปิดหน้าหล่นเรียงตามจังหวะ
+  const still = tossed ? lite && r01(t.code, 10) < 0.5 : t.mode === "still"; // โหมดประหยัด: เขย่าแล้วกระเด็นแค่ครึ่งเดียว
+  const anim = still
+    ? "none"
+    : tossed
+      ? `${shakeN % 2 ? "pdTossA" : "pdTossB"} ${(s.dur + 1).toFixed(2)}s linear ${s.tdelay.toFixed(2)}s both`
+      : `pdDrop ${s.dur}s cubic-bezier(.3,1.2,.5,1) ${delay.toFixed(2)}s both`;
+  return (
+    <div
+      className={`pd-ticket absolute bottom-0 left-0 flex flex-col items-center justify-center font-bold leading-none${t.mode === "fall" && !tossed ? " pd-new" : ""}`}
+      style={
+        {
+          width: `${TICKET_W}%`,
+          aspectRatio: "56 / 36",
+          fontSize: "1.8cqw",
+          "--rot": `${s.rot}deg`,
+          "--jx": `${s.jx.toFixed(2)}cqw`,
+          "--jr": `${s.jr.toFixed(1)}deg`,
+          "--lift": `${s.lift.toFixed(1)}cqw`,
+          "--gd": `${delay.toFixed(2)}s`,
+          // วางตำแหน่งด้วย translate (ไม่ใช้ left/bottom) ตอนกองขยับจะได้ไม่ต้องคำนวณ layout ใหม่
+          translate: `${((s.left / TICKET_W) * 100).toFixed(2)}% ${((-s.bottom / 100) * JAR_H).toFixed(2)}cqw`,
+          transform: anim === "none" ? `rotate(${s.rot}deg)` : undefined,
+          animation: anim,
+          transition: "translate 0.6s ease",
+        } as CSSProperties
+      }
+    >
+      <span>LUCKY</span>
+      <span>DRAW</span>
+      <span className="font-mono opacity-90" style={{ fontSize: "1.35cqw", marginTop: "0.15cqw" }}>
+        {t.empCode}
+      </span>
+    </div>
+  );
+});
+
+const JarPile = memo(function JarPile({ jar, shakeN, lite }: { jar: JarTicket[]; shakeN: number; lite: boolean }) {
+  return jar.map((t) => <JarTicketView key={t.code} t={t} n={jar.length} shakeN={shakeN} lite={lite} />);
+});
+
+const noSubscribe = () => () => {};
+const readLiteParam = () => new URLSearchParams(window.location.search).get("lite");
+
+// โหมดประหยัด: ?lite=1 บังคับเปิด / ?lite=0 บังคับปิด / ไม่ใส่ = วัดความลื่นหลังเปิดหน้าแล้วเปิดเองถ้าเครื่องช้า
+function useLite(ready: boolean) {
+  const param = useSyncExternalStore(noSubscribe, readLiteParam, () => null);
+  const [slow, setSlow] = useState(false);
+  const forced = param === "1" || param === "0";
+  useEffect(() => {
+    if (!ready || forced) return;
+    let raf = 0;
+    let last = 0;
+    let sum = 0;
+    let gaps: number[] = [];
+    let windows = 0;
+    let bad = 0;
+    const step = (t: number) => {
+      const gap = last ? t - last : 0;
+      last = t;
+      if (gap > 500 || document.hidden) {
+        // แท็บถูกซ่อน/เครื่องหลับ ไม่นับช่วงนี้
+        gaps = [];
+        sum = 0;
+      } else if (gap > 0) {
+        gaps.push(gap);
+        sum += gap;
+      }
+      if (sum >= FPS_WINDOW_MS) {
+        const avg = sum / gaps.length;
+        const best = gaps.sort((a, b) => a - b)[Math.floor(gaps.length * 0.1)]; // ใกล้เคียงรอบวาดจริงของจอ (จอ 30Hz จะได้ไม่ถูกนับว่าช้า)
+        if (avg > 40 || (avg > 22 && avg > best * 1.3)) bad++;
+        gaps = [];
+        sum = 0;
+        windows++;
+        if (bad >= FPS_BAD_WINDOWS) {
+          setSlow(true);
+          return;
+        }
+        if (windows >= FPS_WINDOWS) return;
+      }
+      raf = requestAnimationFrame(step);
+    };
+    const wait = setTimeout(() => {
+      raf = requestAnimationFrame(step);
+    }, FPS_WAIT_MS);
+    return () => {
+      clearTimeout(wait);
+      cancelAnimationFrame(raf);
+    };
+  }, [ready, forced]);
+  return forced ? param === "1" : slow;
+}
+
 export default function DisplayPage() {
   const [gate, setGate] = useState<Gate>("loading");
   const [note, setNote] = useState("");
@@ -289,9 +461,9 @@ export default function DisplayPage() {
   const [drop, setDrop] = useState<{ n: number; id: number } | null>(null); // ตั๋วเอฟเฟกต์ "+N ใบ" ที่หล่นลงโหล
   const [sold, setSold] = useState<Sold | null>(null);
   const [qrFailed, setQrFailed] = useState(false);
-  const [now, setNow] = useState(0); // 0 = ยังไม่ได้อ่านเวลา (อ่านเฉพาะฝั่งเบราว์เซอร์)
   const [shakeN, setShakeN] = useState(0); // นับจำนวนครั้งที่เขย่าโหล
   const [shaking, setShaking] = useState(false); // กำลังเขย่าอยู่หรือไม่
+  const lite = useLite(gate === "ok"); // โหมดประหยัด (เครื่องช้า)
 
   const jarRef = useRef<JarTicket[]>([]); // ตั๋วในโหลชุดล่าสุด
   const knownRef = useRef<Set<string> | null>(null); // ตั๋วที่เคยเห็นแล้ว (ใช้หาตั๋วใหม่)
@@ -388,7 +560,8 @@ export default function DisplayPage() {
         const st = await fetch("/api/stats", { cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
         if (st.ok) {
           const v = (await st.json()) as Partial<Sold>;
-          setSold({ booth: v.booth ?? 0, lucky: v.lucky ?? 0 });
+          const next = { booth: v.booth ?? 0, lucky: v.lucky ?? 0 };
+          setSold((old) => (old && old.booth === next.booth && old.lucky === next.lucky ? old : next));
         }
       } catch {
         /* ข้ามได้ รอบหน้าลองใหม่ */
@@ -434,16 +607,6 @@ export default function DisplayPage() {
       if (dropTimer.current) clearTimeout(dropTimer.current);
     };
   }, []);
-
-  // นาฬิกานับถอยหลัง อัปเดตทุกวินาที
-  useEffect(() => {
-    const tick = () => setNow(Date.now());
-    tick();
-    const t = setInterval(tick, 1000);
-    return () => clearInterval(t);
-  }, []);
-  const boothShown = useCountUp(sold?.booth ?? 0);
-  const luckyShown = useCountUp(sold?.lucky ?? 0);
 
   // กด F สลับเต็มหน้าจอ
   useEffect(() => {
@@ -493,31 +656,6 @@ export default function DisplayPage() {
     );
   }
 
-  const left = now === 0 ? 0 : Math.max(0, END_AT - now);
-  const cd = [
-    { v: Math.floor(left / 86400000), l: "วัน" },
-    { v: Math.floor(left / 3600000) % 24, l: "ชั่วโมง" },
-    { v: Math.floor(left / 60000) % 60, l: "นาที" },
-    { v: Math.floor(left / 1000) % 60, l: "วินาที" },
-  ];
-  const statCard = (icon: ReactNode, title: string, shownVal: number, target: number | undefined, unit: string) => {
-    const text = target === undefined ? "___" : shownVal.toLocaleString("th-TH");
-    return (
-      <div className="pd-flat flex min-w-0 flex-col items-center justify-center text-center" style={{ padding: "1cqw 0.8cqw" }}>
-        {icon}
-        <p className="whitespace-nowrap font-bold text-[#fff1c4]" style={{ fontSize: "2.45cqw", marginTop: "1cqw" }}>
-          {title}
-        </p>
-        <p className="flex items-baseline justify-center font-extrabold leading-none text-[#ffd54a]" style={{ gap: "1.6cqw", height: "11cqw", marginTop: "0.5cqw", alignItems: "center" }}>
-          <span key={target ?? "none"} className="pd-pop inline-block" style={{ fontSize: `${statFs(text)}cqw`, fontVariantNumeric: "tabular-nums" }}>
-            {text}
-          </span>
-          <span style={{ fontSize: "5.4cqw" }}>{unit}</span>
-        </p>
-      </div>
-    );
-  };
-
   return (
     <div className={`${shell} flex h-screen items-center justify-center overflow-hidden`}>
       <style>{`
@@ -548,10 +686,6 @@ export default function DisplayPage() {
           70% { transform: translate(-0.3cqw, -0.9cqw) rotate(-0.3deg); }
           82% { transform: translate(0.2cqw, 0.5cqw) rotate(0.2deg); }
         }
-        @keyframes pdNewGlow {
-          0% { filter: brightness(2); }
-          100% { filter: brightness(1); }
-        }
         @keyframes pdPop {
           0% { transform: scale(1.3); }
           60% { transform: scale(0.96); }
@@ -576,13 +710,18 @@ export default function DisplayPage() {
           10% { opacity: 0.9; }
           100% { transform: translateY(-175cqw) translateX(4cqw); opacity: 0; }
         }
-        @keyframes pdBulb {
-          0%, 100% { background: #fff6c0; box-shadow: 0 0 1.8cqw 0.6cqw rgba(255, 226, 110, 0.95); }
-          50% { background: #9a6200; box-shadow: none; }
+        @keyframes pdBlink {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0; }
         }
-        @keyframes pdTextShine {
-          0% { background-position: 160% 0, 0 0; }
-          55%, 100% { background-position: -60% 0, 0 0; }
+        /* แสงวิ่งบนชื่องาน: ช่องเลื่อนไปทางขวา ตัวหนังสือข้างในเลื่อนสวนกลับ จึงดูอยู่กับที่ */
+        @keyframes pdGleam {
+          0% { transform: translateX(-14cqw) skewX(-18deg); }
+          55%, 100% { transform: translateX(76cqw) skewX(-18deg); }
+        }
+        @keyframes pdGleamIn {
+          0% { transform: skewX(18deg) translateX(14cqw); }
+          55%, 100% { transform: skewX(18deg) translateX(-76cqw); }
         }
         @keyframes pdChev {
           0%, 100% { opacity: 0.55; transform: scale(1); }
@@ -595,14 +734,6 @@ export default function DisplayPage() {
         @keyframes pdGlassShine {
           0% { transform: translateX(-45cqw) skewX(-18deg); }
           60%, 100% { transform: translateX(140cqw) skewX(-18deg); }
-        }
-        @keyframes pdPodium {
-          0% { box-shadow: 0 -1cqw 5cqw rgba(255, 190, 60, 0.55), inset 0 1cqw 3cqw rgba(255, 230, 150, 0.4); }
-          100% { box-shadow: 0 -1.5cqw 9cqw rgba(255, 200, 70, 0.95), inset 0 1cqw 4cqw rgba(255, 230, 150, 0.7); }
-        }
-        @keyframes pdLidGlow {
-          0% { filter: brightness(1); }
-          100% { filter: brightness(1.18); }
         }
 
         .pd-nocursor,
@@ -619,13 +750,13 @@ export default function DisplayPage() {
           position: absolute;
           left: 50%;
           top: 22cqw;
-          width: 330cqw;
-          height: 330cqw;
-          margin: -165cqw 0 0 -165cqw;
+          width: 244cqw;
+          height: 244cqw;
+          margin: -122cqw 0 0 -122cqw;
           pointer-events: none;
           background: repeating-conic-gradient(from 0deg, rgba(255, 170, 60, 0.24) 0deg 7deg, transparent 7deg 15deg);
-          -webkit-mask-image: radial-gradient(circle, #000 0, transparent 52%);
-          mask-image: radial-gradient(circle, #000 0, transparent 52%);
+          -webkit-mask-image: radial-gradient(circle closest-side, #000 0, transparent 100%);
+          mask-image: radial-gradient(circle closest-side, #000 0, transparent 100%);
           animation: pdSpin 90s linear infinite;
         }
         .pd-vignette {
@@ -646,8 +777,8 @@ export default function DisplayPage() {
           opacity: 0;
           animation: pdRise linear infinite;
         }
-        .pd-star { position: absolute; z-index: 6; pointer-events: none; filter: drop-shadow(0 0 1.2cqw rgba(255, 200, 60, 0.8)); animation: pdBob 3s ease-in-out infinite alternate; }
-        .pd-spark { position: absolute; z-index: 6; pointer-events: none; filter: drop-shadow(0 0 1cqw #fff3b0); animation: pdTwinkle 1.6s ease-in-out infinite alternate; }
+        .pd-star { position: absolute; z-index: 6; pointer-events: none; transform: rotate(var(--r)); box-sizing: content-box; padding: 1.5cqw; margin: -1.5cqw; background: radial-gradient(closest-side, rgba(255, 200, 60, 0.6), transparent); animation: pdBob 3s ease-in-out infinite alternate; }
+        .pd-spark { position: absolute; z-index: 6; pointer-events: none; box-sizing: content-box; padding: 1.2cqw; margin: -1.2cqw; background: radial-gradient(closest-side, rgba(255, 243, 176, 0.5), transparent); animation: pdTwinkle 1.6s ease-in-out infinite alternate; }
 
         /* ตั๋ว: ขอบหยักซ้ายขวา + กรอบขาวด้านใน */
         .pd-ticket {
@@ -663,22 +794,19 @@ export default function DisplayPage() {
           border: 0.2cqw solid rgba(255, 220, 215, 0.75);
           border-radius: 0.6cqw;
         }
+        .pd-new::after { content: ""; position: absolute; inset: 0; background: rgba(255, 190, 170, 0.6); animation: pdPulse 1.8s ease-out var(--gd) both; }
         .pd-float { z-index: 25; pointer-events: none; transform: rotate(var(--r)); animation: pdBob 3.4s ease-in-out infinite alternate; }
 
         /* ตัวหนังสือทองเงา */
         .pd-gold-text {
-          background-image:
-            linear-gradient(105deg, transparent 42%, rgba(255, 255, 255, 0.95) 50%, transparent 58%),
-            linear-gradient(180deg, #fffbd6 0%, #ffe27a 34%, #ffb800 62%, #ffd54a 100%);
-          background-size: 250% 100%, 100% 100%;
-          background-repeat: no-repeat;
-          background-position: 160% 0, 0 0;
+          background-image: linear-gradient(180deg, #fffbd6 0%, #ffe27a 34%, #ffb800 62%, #ffd54a 100%);
           -webkit-background-clip: text;
           background-clip: text;
           -webkit-text-fill-color: transparent;
           color: transparent;
-          animation: pdTextShine 3.2s ease-in-out infinite;
         }
+        .pd-gleam { position: absolute; left: 0; top: 0; width: 9cqw; height: 100%; overflow: hidden; transform-origin: 0 0; animation: pdGleam 3.2s ease-in-out infinite; }
+        .pd-gleam > span { position: absolute; left: 0; top: 0; color: rgba(255, 255, 255, 0.8); transform-origin: 0 0; animation: pdGleamIn 3.2s ease-in-out infinite; }
         .pd-title-front { filter: drop-shadow(0 0.25cqw 0 #c27a00); }
 
         .pd-sign {
@@ -698,7 +826,7 @@ export default function DisplayPage() {
           border-radius: 4.5cqw;
           box-shadow: 0 0 0 0.5cqw #c9151d, 0 0 4cqw rgba(255, 190, 60, 0.8), inset 0 0 3cqw rgba(0, 0, 0, 0.5);
         }
-        .pd-seg { filter: drop-shadow(0 0 0.8cqw rgba(255, 190, 50, 0.95)); }
+        .pd-seg { box-sizing: content-box; padding: 0.8cqw; margin: -0.8cqw; background: radial-gradient(closest-side, rgba(255, 190, 50, 0.38), transparent); }
         .pd-pill-red {
           background: linear-gradient(180deg, #d81f27, #9c0a16);
           border: 0.6cqw solid #ffc23a;
@@ -709,15 +837,17 @@ export default function DisplayPage() {
           border: 0.4cqw solid #fff3b0;
           box-shadow: 0 0.6cqw 0 #a86f00, 0 0 3cqw rgba(255, 200, 60, 0.6);
         }
-        .pd-bulb { position: absolute; width: 1.5cqw; height: 1.5cqw; border-radius: 50%; transform: translate(-50%, -50%); animation: pdBulb 1.2s ease-in-out infinite; }
+        .pd-bulb { position: absolute; width: 1.5cqw; height: 1.5cqw; border-radius: 50%; transform: translate(-50%, -50%); background: #9a6200; }
+        .pd-bulbs-on { position: absolute; inset: 0; animation: pdBlink 1.2s ease-in-out infinite; }
+        .pd-bulbs-on .pd-bulb { background: #fff6c0; box-shadow: 0 0 1.8cqw 0.6cqw rgba(255, 226, 110, 0.95); }
         .pd-chev { animation: pdChev 1s ease-in-out infinite; }
 
         .pd-lid {
           background: linear-gradient(90deg, #c77800, #ffd54a 18%, #fff3b0 38%, #ffc22e 62%, #fff0a0 82%, #c77800);
           border-bottom: 1.2cqw solid #d98f0a;
           box-shadow: 0 0.8cqw 0 #9a5c00, 0 0 3cqw rgba(255, 200, 60, 0.6);
-          animation: pdLidGlow 2s ease-in-out infinite alternate;
         }
+        .pd-lid::after { content: ""; position: absolute; inset: 0 0 -1.2cqw; border-radius: inherit; background: rgba(255, 248, 210, 0.3); animation: pdPulse 2s ease-in-out infinite alternate; }
         .pd-jar {
           background:
             repeating-conic-gradient(from 3deg at 50% 100%, rgba(255, 200, 100, 0.1) 0deg 6deg, transparent 6deg 14deg),
@@ -756,8 +886,9 @@ export default function DisplayPage() {
           border-radius: 50%;
           background: radial-gradient(ellipse at 50% 35%, #ff6a2a 0%, #d51d20 55%, #a30c17 100%);
           border: 0.8cqw solid #ffc23a;
-          animation: pdPodium 2.4s ease-in-out infinite alternate;
+          box-shadow: 0 -1cqw 5cqw rgba(255, 190, 60, 0.55), inset 0 1cqw 3cqw rgba(255, 230, 150, 0.4);
         }
+        .pd-podium::after { content: ""; position: absolute; inset: -0.8cqw; border-radius: 50%; box-shadow: 0 -1.5cqw 9cqw rgba(255, 200, 70, 0.8); animation: pdPulse 2.4s ease-in-out infinite alternate; }
         .pd-base {
           position: absolute;
           left: 0;
@@ -778,13 +909,17 @@ export default function DisplayPage() {
         .pd-pop { animation: pdPop 0.5s cubic-bezier(0.3, 1.5, 0.5, 1) both; }
         .pd-toast { animation: pdToast 0.5s cubic-bezier(0.3, 1.5, 0.5, 1) both; }
         @media (prefers-reduced-motion: reduce) {
-          .pd-rays, .pd-ember, .pd-star, .pd-spark, .pd-float, .pd-gold-text, .pd-bulb, .pd-chev, .pd-glass-shine, .pd-podium, .pd-lid, .pd-pop, .pd-toast, .pd-shake, .pd-fx { animation: none; }
+          .pd-rays, .pd-ember, .pd-star, .pd-spark, .pd-float, .pd-bulbs-on, .pd-chev, .pd-glass-shine, .pd-podium::after, .pd-lid::after, .pd-pop, .pd-toast, .pd-shake, .pd-fx { animation: none; }
+          .pd-gleam { display: none; }
         }
+        /* โหมดประหยัด: หยุดของตกแต่ง เหลือหลอดไฟ นาฬิกา และตั๋ว */
+        .pd-lite .pd-rays, .pd-lite .pd-star, .pd-lite .pd-spark, .pd-lite .pd-float, .pd-lite .pd-podium::after, .pd-lite .pd-lid::after { animation: none; }
+        .pd-lite .pd-ember, .pd-lite .pd-gleam, .pd-lite .pd-glass-shine { display: none; }
       `}</style>
 
       {/* เวที 9:16 แนวตั้ง: พอดีจอทั้งแนวตั้งและแนวนอน */}
       <div
-        className="pd-stage relative flex flex-col items-center overflow-hidden"
+        className={`pd-stage relative flex flex-col items-center overflow-hidden${lite ? " pd-lite" : ""}`}
         style={{ width: "min(100vw, 56.25vh)", height: "min(100vh, 177.78vw)", containerType: "size" }}
       >
         <h1 className="sr-only">Lucky Draw Display</h1>
@@ -854,7 +989,12 @@ export default function DisplayPage() {
           </div>
           <div className="pd-sign relative flex items-center justify-center" style={{ width: "82cqw", height: "20cqw" }}>
             {BULBS.map((b, i) => (
-              <span key={i} aria-hidden className="pd-bulb" style={{ left: `${b.x}%`, top: `${b.y}%`, animationDelay: `${(i % 2) * 0.6}s` }} />
+              <span key={i} aria-hidden className="pd-bulb" style={{ left: `${b.x}%`, top: `${b.y}%` }} />
+            ))}
+            {[0, 1].map((g) => (
+              <div key={g} aria-hidden className="pd-bulbs-on" style={{ animationDelay: `${g * -0.6}s` }}>
+                {BULBS.map((b, i) => (i % 2 === g ? <span key={i} className="pd-bulb" style={{ left: `${b.x}%`, top: `${b.y}%` }} /> : null))}
+              </div>
             ))}
             <Crown className="pd-star absolute" style={{ left: "6cqw", top: "-8.5cqw", width: "13cqw", height: "10cqw", "--r": "-14deg" } as CSSProperties} />
             <div className="relative whitespace-nowrap font-extrabold" style={{ fontSize: "10.6cqw", lineHeight: 1.1 }}>
@@ -862,6 +1002,9 @@ export default function DisplayPage() {
                 LUCKY DRAW
               </span>
               <span className="pd-gold-text pd-title-front absolute inset-0">LUCKY DRAW</span>
+              <span aria-hidden className="pd-gleam">
+                <span>LUCKY DRAW</span>
+              </span>
             </div>
           </div>
         </header>
@@ -876,44 +1019,7 @@ export default function DisplayPage() {
           <div className={`relative flex min-h-0 w-full flex-1 flex-col items-center${shaking ? " pd-shake" : ""}`}>
           <div className="pd-lid relative z-20 flex-none" style={{ width: "58cqw", height: "6.5cqw", borderRadius: "2.4cqw", marginBottom: "-1.2cqw" }} />
           <div className="pd-jar relative min-h-0 w-full flex-1 overflow-hidden" style={{ borderRadius: "13cqw 13cqw 10cqw 10cqw" }}>
-            {jar.map((t) => {
-              const s = ticketStyle(t.code, t.slot, jar.length);
-              const tossed = shakeN > t.born; // เคยโดนเขย่าตั้งแต่ตั๋วใบนี้โผล่มา
-              const delay = t.mode === "fall" ? t.delay : s.delay; // ตั๋วใหม่หล่นเรียงทีละใบ / ตั๋วตอนเปิดหน้าหล่นเรียงตามจังหวะ
-              const anim = tossed
-                ? `${shakeN % 2 ? "pdTossA" : "pdTossB"} ${(s.dur + 1).toFixed(2)}s linear ${s.tdelay.toFixed(2)}s both`
-                : t.mode === "still"
-                  ? "none"
-                  : `pdDrop ${s.dur}s cubic-bezier(.3,1.2,.5,1) ${delay.toFixed(2)}s both${t.mode === "fall" ? `, pdNewGlow 1.8s ease-out ${delay.toFixed(2)}s both` : ""}`;
-              return (
-                <div
-                  key={t.code}
-                  className="pd-ticket absolute flex flex-col items-center justify-center font-bold leading-none"
-                  style={
-                    {
-                      left: `${s.left}%`,
-                      bottom: `${s.bottom}%`,
-                      width: `${TICKET_W}%`,
-                      aspectRatio: "56 / 36",
-                      fontSize: "1.8cqw",
-                      "--rot": `${s.rot}deg`,
-                      "--jx": `${s.jx.toFixed(2)}cqw`,
-                      "--jr": `${s.jr.toFixed(1)}deg`,
-                      "--lift": `${s.lift.toFixed(1)}cqw`,
-                      transform: anim === "none" ? `rotate(${s.rot}deg)` : undefined,
-                      animation: anim,
-                      transition: "left 0.6s ease, bottom 0.6s ease",
-                    } as CSSProperties
-                  }
-                >
-                  <span>LUCKY</span>
-                  <span>DRAW</span>
-                  <span className="font-mono opacity-90" style={{ fontSize: "1.35cqw", marginTop: "0.15cqw" }}>
-                    {t.empCode}
-                  </span>
-                </div>
-              );
-            })}
+            <JarPile jar={jar} shakeN={shakeN} lite={lite} />
 
             {total === 0 && (
               <p className="absolute inset-x-0 text-center text-white/60" style={{ bottom: "8cqw", fontSize: "5cqw" }}>
@@ -934,32 +1040,7 @@ export default function DisplayPage() {
                 <Burst flip />
               </div>
               <div className="pd-timer flex items-center justify-center" style={{ width: "80cqw", height: "22cqw", paddingTop: "1cqw" }} role="timer" aria-live="off">
-                {now === 0 || left > 0 ? (
-                  <div className="flex items-start justify-center" style={{ gap: "0.6cqw" }}>
-                    {cd.flatMap((c, i) => [
-                      <div key={c.l} className="flex flex-col items-center" style={{ width: "15cqw" }}>
-                        <span key={c.v} className="pd-tick inline-block">
-                          <SegNumber value={String(c.v).padStart(2, "0")} />
-                        </span>
-                        <p className="font-bold leading-none text-[#ffe9a0]" style={{ fontSize: "3cqw", marginTop: "1.6cqw" }}>
-                          {c.l}
-                        </p>
-                      </div>,
-                      i < 3 ? (
-                        <span key={`c${i}`} aria-hidden className="flex flex-col items-center" style={{ width: "2.6cqw" }}>
-                          <span className="pd-chev font-extrabold leading-none text-[#ffe680]" style={{ fontSize: "9cqw", height: "10cqw" }}>
-                            :
-                          </span>
-                          <span className="bg-[#ffd54a]/70" style={{ width: "0.3cqw", height: "3cqw", marginTop: "1.6cqw" }} />
-                        </span>
-                      ) : null,
-                    ])}
-                  </div>
-                ) : (
-                  <p className="font-extrabold text-[#ffe27a]" style={{ fontSize: "8cqw" }}>
-                    หมดเวลาแล้ว
-                  </p>
-                )}
+                <Countdown />
               </div>
               <div className="pd-pill-gold flex items-center whitespace-nowrap rounded-full font-bold text-[#7a1008]" style={{ marginTop: "2.2cqw", gap: "3cqw", padding: "0.5cqw 5cqw", fontSize: "3.8cqw" }}>
                 <Star style={{ width: "3.6cqw", height: "3.6cqw", filter: "brightness(0.82)" }} />
@@ -971,14 +1052,15 @@ export default function DisplayPage() {
             {/* ตั๋วเอฟเฟกต์ +N ใบ หล่นลงโหลเมื่อมีคนซื้อ */}
             {drop && (
               <div
-                key={drop.id}
+                key={`drop${drop.id}`}
                 aria-hidden
-                className="pointer-events-none absolute"
-                style={{ left: "50%", bottom: "4%", width: "36%", marginLeft: "-18%", zIndex: 15, filter: "drop-shadow(0 0 2cqw rgba(255, 213, 74, 0.9))" }}
+                className="pd-fx pointer-events-none absolute"
+                style={{ left: "50%", bottom: "4%", width: "36%", marginLeft: "-18%", zIndex: 15, animation: `pdFxDrop ${FX_MS}ms cubic-bezier(.3,1.1,.5,1) both` }}
               >
+                <span className="absolute" style={{ inset: "-5cqw", background: "radial-gradient(closest-side, rgba(255, 213, 74, 0.95) 55%, transparent)" }} />
                 <div
-                  className="pd-ticket pd-fx relative flex flex-col items-center justify-center font-extrabold leading-none"
-                  style={{ width: "100%", aspectRatio: "56 / 36", fontSize: "2.4cqw", animation: `pdFxDrop ${FX_MS}ms cubic-bezier(.3,1.1,.5,1) both` }}
+                  className="pd-ticket relative flex flex-col items-center justify-center font-extrabold leading-none"
+                  style={{ width: "100%", aspectRatio: "56 / 36", fontSize: "2.4cqw" }}
                 >
                   <span>LUCKY DRAW</span>
                   <span className="whitespace-nowrap text-[#ffe680]" style={{ fontSize: `${drop.n >= 100 ? 4.6 : 6}cqw`, marginTop: "0.8cqw" }}>
@@ -991,7 +1073,7 @@ export default function DisplayPage() {
             {/* ป้าย +N ใบใหม่ เมื่อมีคนซื้อ */}
             {toast && (
               <div
-                key={toast.id}
+                key={`toast${toast.id}`}
                 className="pd-toast pointer-events-none absolute left-1/2 z-30 whitespace-nowrap rounded-full bg-[#58cc02] font-extrabold text-white"
                 style={{
                   bottom: "34%",
@@ -1022,8 +1104,8 @@ export default function DisplayPage() {
           className="relative z-10 grid w-full flex-none"
           style={{ gridTemplateColumns: "1.08fr 1.18fr 0.94fr", gap: "2.8cqw", padding: "0 5cqw 4cqw", height: "31cqw" }}
         >
-          {statCard(<PeopleIcon />, "ผู้ซื้อเข้าซุ้มทั้งหมด", boothShown, sold?.booth, "ชุด")}
-          {statCard(<TicketIcon />, "ตั๋ว LUCKY DRAW ทั้งหมด", luckyShown, sold?.lucky, "ใบ")}
+          <StatCard icon="people" title="ผู้ซื้อเข้าซุ้มทั้งหมด" target={sold?.booth} unit="ชุด" />
+          <StatCard icon="ticket" title="ตั๋ว LUCKY DRAW ทั้งหมด" target={sold?.lucky} unit="ใบ" />
 
           <div className="pd-flat flex min-w-0 flex-col items-center" style={{ padding: "0.8cqw 0.8cqw 0.8cqw" }}>
             <div className="relative min-h-0 w-full flex-1">
