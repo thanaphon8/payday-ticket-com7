@@ -677,11 +677,11 @@ const TicketPass = memo(function TicketPass({
           </div>
         ) : tapBarcode ? (
           // ยังไม่โชว์บาร์โค้ด: แตะอีกครั้งเพื่อเปิดบาร์โค้ดเต็มจอแนวนอน (กันผู้ยิงตั๋วยิงผิดใบ)
+          // ไม่มี onClick ที่ปุ่ม: คลิกส่งต่อขึ้นไปที่กรอบนอกที่ครอบตั๋วทั้งใบ (ปุ่มคงไว้ให้คีย์บอร์ด/โปรแกรมอ่านหน้าจอใช้)
           <button
             type="button"
-            onClick={() => onBarcode?.(order.code)}
             aria-label={`แตะเพื่อแสดงบาร์โค้ด ${heading}`}
-            className="block w-full px-5 pb-5 pt-4 text-center transition active:scale-[0.98]"
+            className="block w-full px-5 pb-5 pt-4 text-center"
           >
             <p className="text-base font-extrabold tracking-wide">
               {isPaper ? "แตะเพื่อแสดงบาร์โค้ด (รับตั๋วกระดาษ)" : `แตะเพื่อแสดงบาร์โค้ด (${baht(order.price)})`}
@@ -725,6 +725,15 @@ const TicketPass = memo(function TicketPass({
   ) : (
     pass
   );
+
+  // แตะตรงไหนของตั๋วก็เปิดบาร์โค้ดเต็มจอ
+  if (tapBarcode) {
+    return (
+      <div onClick={() => onBarcode?.(order.code)} className="cursor-pointer transition active:scale-[0.98]">
+        {shown}
+      </div>
+    );
+  }
 
   if (!scanned) return shown;
 
