@@ -18,7 +18,7 @@ import {
 import type { AuthErrors, AuthFormProps } from "./auth-shared";
 import { COMPANIES } from "./departments";
 
-function CompanySelect({
+export function CompanySelect({
   label,
   value,
   onChange,

@@ -12,11 +12,12 @@ import {
   primaryBtn,
 } from "./auth-shared";
 import type { AuthErrors, AuthFormProps, AuthMode } from "./auth-shared";
+import CheckForm from "./CheckForm";
 import ForgotForm from "./ForgotForm";
 
 export default function LoginForm(props: AuthFormProps) {
   const { onAuthed, onSwitch, onBack, subtitle } = props;
-  const [view, setView] = useState<"login" | "forgot">("login");
+  const [view, setView] = useState<"login" | "forgot" | "check">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
@@ -65,6 +66,8 @@ export default function LoginForm(props: AuthFormProps) {
       />
     );
   }
+
+  if (view === "check") return <CheckForm onBack={() => setView("login")} />;
 
   return (
     <AuthShell onBack={onBack}>
@@ -121,7 +124,7 @@ export default function LoginForm(props: AuthFormProps) {
         </button>
       </form>
 
-      <p className="mt-5 pb-[max(2rem,env(safe-area-inset-bottom))] text-center text-sm text-white/70">
+      <p className="mt-5 text-center text-sm text-white/70">
         ยังไม่มีบัญชี?{" "}
         <button
           type="button"
@@ -129,6 +132,15 @@ export default function LoginForm(props: AuthFormProps) {
           className="font-semibold text-white underline-offset-2 hover:underline"
         >
           สมัครสมาชิก
+        </button>
+      </p>
+      <p className="mt-3 pb-[max(2rem,env(safe-area-inset-bottom))] text-center text-sm text-white/70">
+        <button
+          type="button"
+          onClick={() => setView("check")}
+          className="font-semibold text-white underline underline-offset-2"
+        >
+          ตรวจสอบ username
         </button>
       </p>
     </AuthShell>
