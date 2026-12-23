@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Prompt } from "next/font/google";
 import { code128Bars } from "@/lib/code128";
@@ -396,28 +396,35 @@ function PackCountdown({ className = "" }: { className?: string }) {
   );
 }
 
-// บาร์โค้ด Code128 จริง (เจ้าหน้าที่ยิงด้วยกล้องที่หน้า /ticket ได้) วาดเป็น SVG สีตามตัวหนังสือของตั๋ว
-// มีพื้นที่ว่างซ้ายขวาในตัว ต้องวางบนพื้นสีอ่อน (ตั๋วใช้พื้นขาว)
-function Barcode({ code, className = "block h-16 w-full" }: { code: string; className?: string }) {
-  let data: ReturnType<typeof code128Bars>;
+// บาร์โค้ด Code128 จริง (เจ้าหน้าที่ยิงด้วยกล้องที่หน้า /ticket ได้)
+// วาดเป็นรูป PNG ที่มีพื้นขาว + แท่งดำ + พื้นที่ว่างซ้ายขวาอยู่ในรูปเดียวกัน
+// ห้ามแยกแท่งกับพื้นเป็น SVG/CSS: เบราว์เซอร์ Android ที่บังคับธีมมืดจะเปลี่ยนสีพื้นอย่างเดียว ทำให้แท่งดำกลืนกับพื้น
+function barcodePng(code: string): string | null {
+  if (typeof document === "undefined") return null;
   try {
-    data = code128Bars(code);
+    const { bars, total } = code128Bars(code);
+    const scale = 8; // พิกเซลต่อโมดูล ละเอียดกว่าจอมือถือ แท่งจึงคมเมื่อย่อ
+    const canvas = document.createElement("canvas");
+    canvas.width = total * scale;
+    canvas.height = 240;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#000000";
+    for (const b of bars) ctx.fillRect(b.x * scale, 0, b.w * scale, canvas.height);
+    return canvas.toDataURL("image/png");
   } catch {
     return null;
   }
+}
+
+function Barcode({ code, className = "block h-16 w-full" }: { code: string; className?: string }) {
+  const src = useMemo(() => barcodePng(code), [code]);
+  if (!src) return null;
   return (
-    <svg
-      viewBox={`0 0 ${data.total} 1`}
-      preserveAspectRatio="none"
-      shapeRendering="crispEdges"
-      role="img"
-      aria-label={`บาร์โค้ด ${code}`}
-      className={className}
-    >
-      {data.bars.map((b, i) => (
-        <rect key={i} x={b.x} y={0} width={b.w} height={1} fill="currentColor" />
-      ))}
-    </svg>
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt={`บาร์โค้ด ${code}`} draggable={false} className={`select-none ${className}`} />
   );
 }
 
@@ -603,6 +610,7 @@ const TicketPass = memo(function TicketPass({
 
   const pass = (
     <Perforated
+      className="scheme-only-light"
       bg={isPaper ? "bg-[#fff1c2]" : "bg-white"}
       dash={isPaper ? "border-[#b45309]" : undefined}
       top={
@@ -770,7 +778,7 @@ function BarcodeFullscreen({
       aria-modal="true"
       aria-label="บาร์โค้ดตั๋ว"
       onClick={onClose}
-      className={`${leaving ? "pd-fade-out" : "pd-fade"} fixed inset-0 z-[60] overscroll-none border-[14px] text-black ${
+      className={`${leaving ? "pd-fade-out" : "pd-fade"} fixed inset-0 z-[60] overscroll-none border-[14px] text-black scheme-only-light ${
         isPaper ? "border-[#b45309] bg-[#fff1c2]" : "border-[#0f1b4d] bg-white"
       }`}
     >
