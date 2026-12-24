@@ -34,7 +34,7 @@ const STRIP = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]; // �
 
 const MAX_BATCH = 20; // สุ่มทีเดียวได้สูงสุดกี่คน (ต้องตรงกับ MAX_BATCH ใน app/api/spin/route.ts)
 const BATCH_SPIN_MS = 4500; // โหมดสุ่มหลายคน: เครื่องทำงานกี่ ms (นับจากกดเริ่ม) แล้ว "ตู้ม" ออกพร้อมกัน
-const BATCH_DENSE_MIN = 7; // ผู้ถูกรางวัลตั้งแต่กี่คนขึ้นไป ให้จัดตารางพอดีหน้าจอ (ไม่เลื่อน)
+const BATCH_DENSE_MIN = 7; // ผู้ถูกรางวัลตั้งแต่กี่คนขึ้นไป ใช้ตารางเต็มหน้าจอ (การ์ดยืดเต็มช่อง)
 
 // ไฟรั่วออกจากตัวตู้ตอนสุ่ม (l/t = ตำแหน่ง %, r = หมุนองศา, d = หน่วงวินาที, u = ความเร็วกะพริบวินาที)
 const BOLTS = [
@@ -1255,11 +1255,11 @@ export default function SpinPage() {
   const latest = winners[0] ?? null; // ผู้ถูกรางวัลล่าสุด (แสดงบนตู้หลังปิดการ์ด)
   const stageMs = zoom ? ZOOM_IN_MS : ZOOM_OUT_MS; // ความเร็วเฟดฉากมืด ให้ตรงกับการซูม
 
-  // ตารางผู้ถูกรางวัลหลายคน: ตั้งแต่ BATCH_DENSE_MIN คนขึ้นไป จัดให้พอดีหน้าจอ ไม่ต้องเลื่อน
+  // การ์ดผู้ถูกรางวัลหลายคน: เลือกจำนวนคอลัมน์ตามจำนวนคน ให้การ์ดใหญ่พอดีหน้าจอ
   const bn = batchWin.length;
   const dense = bn >= BATCH_DENSE_MIN;
-  const gCols = bn <= 12 ? 4 : 5; // จอใหญ่ (20 คน = 5 คอลัมน์ x 4 แถว)
-  const gColsM = bn > 12 ? 3 : 2; // จอเล็ก
+  const gCols = dense ? (bn <= 12 ? 4 : 5) : bn <= 4 ? 2 : 3; // จอใหญ่
+  const gColsM = dense ? (bn > 12 ? 3 : 2) : bn <= 3 ? 1 : 2; // จอเล็ก
   const gridVars = {
     "--c": gCols,
     "--r": Math.max(1, Math.ceil(bn / gCols)),
@@ -1875,13 +1875,27 @@ export default function SpinPage() {
         }
         .pd-batch-wrap { animation: pdSlideUp 0.8s cubic-bezier(0.22, 0.9, 0.3, 1) both; }
         .pd-batch-wrap.pd-card-out { animation: pdCardFly 0.95s ease-in-out forwards; }
-        /* ตารางผู้ถูกรางวัลหลายคนแบบพอดีหน้าจอ: แถว/คอลัมน์แบ่งเท่า ๆ กัน ไม่เลื่อน */
+        /* การ์ดผู้ถูกรางวัลหลายคน: ขนาดใหญ่สุดที่พอดีพื้นที่ (กว้าง:สูง = 2.1:1) ไม่เลื่อน แถวสุดท้ายที่ไม่เต็มอยู่กลาง */
+        .pd-batch-area { container-type: size; }
         .pd-batch-grid {
+          --cols: var(--cm);
+          --rows: var(--rm);
+          --w: min((100cqw - (var(--cols) - 1) * 12px) / var(--cols), (100cqh - (var(--rows) - 1) * 12px) / var(--rows) * 2.1);
+          max-width: calc(var(--w) * var(--cols) + (var(--cols) - 1) * 12px + 1px);
+          gap: 12px;
+        }
+        .pd-batch-card { width: var(--w); height: calc(var(--w) / 2.1); container-type: size; }
+        @media (min-width: 640px) {
+          .pd-batch-grid { --cols: var(--c); --rows: var(--r); }
+        }
+        /* 7 คนขึ้นไป: ตารางเต็มหน้าจอ แถว/คอลัมน์แบ่งเท่า ๆ กัน ไม่เลื่อน */
+        .pd-batch-dense {
           grid-template-columns: repeat(var(--cm), minmax(0, 1fr));
           grid-template-rows: repeat(var(--rm), minmax(0, 1fr));
         }
+        .pd-batch-dense > * { container-type: size; }
         @media (min-width: 640px) {
-          .pd-batch-grid {
+          .pd-batch-dense {
             grid-template-columns: repeat(var(--c), minmax(0, 1fr));
             grid-template-rows: repeat(var(--r), minmax(0, 1fr));
           }
@@ -2568,9 +2582,7 @@ export default function SpinPage() {
         <section
           ref={winnerCardRef}
           aria-label="ผู้ถูกรางวัลทั้งหมด"
-          className={`pd-batch-wrap fixed inset-x-3 z-[46] mx-auto ${
-            dense ? "top-3 bottom-3 flex max-w-[1800px] flex-col" : "bottom-4 max-w-6xl sm:bottom-6"
-          } ${winnerClosing ? "pd-card-out" : ""}`}
+          className={`pd-batch-wrap fixed inset-3 z-[46] mx-auto flex max-w-[1800px] flex-col ${winnerClosing ? "pd-card-out" : ""}`}
         >
           <div className="mb-2 flex flex-none items-center justify-between gap-3 px-2">
             <p className="text-lg font-extrabold tracking-widest text-[#ffe27a] [text-shadow:0_2px_6px_rgba(0,0,0,0.7)] sm:text-2xl">
@@ -2586,16 +2598,28 @@ export default function SpinPage() {
             </button>
           </div>
 
-          {dense ? (
-            /* 7+ คน: ตารางพอดีหน้าจอ ไม่เลื่อน (การ์ดย่อขนาดตามพื้นที่ด้วยหน่วย cqh/cqw) */
-            <div className="pd-batch-grid grid min-h-0 flex-1 gap-2 overflow-hidden p-1 sm:gap-3" style={gridVars}>
+          {/* การ์ดย่อ/ขยายตามพื้นที่จอ ตัวหนังสือและรูปอิงขนาดการ์ด (cqh/cqw) */}
+          <div className={`flex min-h-0 flex-1 ${dense ? "flex-col" : "pd-batch-area items-center justify-center"}`}>
+            <div
+              className={
+                dense
+                  ? "pd-batch-dense grid min-h-0 flex-1 gap-2 overflow-hidden p-1 sm:gap-3"
+                  : "pd-batch-grid flex w-full flex-wrap content-center justify-center"
+              }
+              style={gridVars}
+            >
               {batchWin.map((b, i) => (
                 <div
                   key={b.code}
-                  className="pd-gold-card relative min-h-0 min-w-0 overflow-hidden rounded-xl shadow-[0_4px_0_rgba(0,0,0,0.35)] [text-shadow:0_1px_0_rgba(255,255,255,0.45)]"
-                  style={{ containerType: "size" }}
+                  className={`${dense ? "min-h-0 min-w-0" : "pd-batch-card"} pd-gold-card relative overflow-hidden rounded-xl shadow-[0_4px_0_rgba(0,0,0,0.35)] [text-shadow:0_1px_0_rgba(255,255,255,0.45)]`}
                 >
-                  <span className="absolute left-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#5a3500] text-[10px] font-extrabold leading-none text-[#ffe27a] sm:h-6 sm:w-6 sm:text-xs">
+                  <span
+                    className={`absolute flex items-center justify-center rounded-full bg-[#5a3500] font-extrabold leading-none text-[#ffe27a] ${
+                      dense
+                        ? "left-1.5 top-1.5 h-5 w-5 text-[10px] sm:h-6 sm:w-6 sm:text-xs"
+                        : "left-[2cqw] top-[2cqw] h-[14cqh] w-[14cqh] text-[length:8cqh]"
+                    }`}
+                  >
                     {i + 1}
                   </span>
                   <div className="flex h-full items-center gap-[3cqw] px-[4cqw]">
@@ -2620,40 +2644,7 @@ export default function SpinPage() {
                 </div>
               ))}
             </div>
-          ) : (
-            <div
-              className={`pd-noscroll grid max-h-[78vh] gap-3 overflow-y-auto p-1 ${
-                bn === 2 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
-              }`}
-            >
-              {batchWin.map((b, i) => (
-                <div
-                  key={b.code}
-                  className="pd-gold-card relative min-w-0 rounded-[1.3rem] px-4 pb-4 pt-3 shadow-[0_6px_0_rgba(0,0,0,0.35)] [text-shadow:0_1px_0_rgba(255,255,255,0.45)]"
-                >
-                  <span className="absolute left-3 top-3 flex h-7 w-7 items-center justify-center rounded-full bg-[#5a3500] text-sm font-extrabold text-[#ffe27a]">
-                    {i + 1}
-                  </span>
-                  <p className="text-center text-xs font-extrabold tracking-widest text-[#7a4b00]">ผู้ถูกรางวัล</p>
-                  <div className="mt-2 flex items-center gap-4">
-                    <WinnerAvatar eager w={b} className="h-20 w-20 flex-none text-4xl ring-4 ring-white/80 sm:h-24 sm:w-24 sm:text-5xl" />
-                    <div className="min-w-0 flex-1 text-left">
-                      <p className="break-words text-xl font-extrabold leading-tight text-[#5a3500] sm:text-2xl">{b.name}</p>
-                      {(b.company || b.department) && (
-                        <p className="mt-1 break-words text-sm font-bold text-[#7a4b00]">
-                          {[b.company, b.department].filter(Boolean).join(" · ")}
-                        </p>
-                      )}
-                      <p className="mt-1 text-sm font-semibold text-[#7a4b00]">
-                        รหัสพนักงาน <span className="font-mono font-extrabold text-[#5a3500]">{b.empCode}</span>
-                      </p>
-                      <p className="mt-0.5 break-all font-mono text-[10px] text-[#7a4b00]/70">{b.code}</p>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+          </div>
         </section>
       )}
 
