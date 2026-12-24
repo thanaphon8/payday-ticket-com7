@@ -802,13 +802,6 @@ const sfx = {
     for (let i = 0; i < n; i++) noise(0.05, { vol: 0.2, at: (TK_FLY_MS + (i * TK_FAN_OPEN_MS) / n) / 1000, freq: 2600 + i * 350 }); // พรึ่บทีละใบ
     noise(0.28, { vol: 0.16, at: (TK_FLY_MS + TK_FAN_MS - TK_FAN_CLOSE_MS) / 1000, freq: 3600, sweepTo: 900 }); // หุบ
   },
-  // เสียงตู้มตอนผลออก
-  hit() {
-    tone(180, 0.38, { type: "sine", vol: 0.55, to: 35 });
-    noise(0.28, { vol: 0.5, freq: 1800, sweepTo: 600 });
-    tone(950, 0.14, { type: "square", vol: 0.12, to: 200 });
-    noise(0.5, { vol: 0.14, at: 0.08, freq: 5200 }); // เสียงเศษกระจาย
-  },
   // การ์ดเลื่อนลอยไปรายชื่อ
   whoosh() {
     noise(0.6, { vol: 0.14, freq: 2500, sweepTo: 300 });
@@ -1329,7 +1322,6 @@ export default function SpinPage() {
     celebrate(); // ระเบิด + พลุ + กระดาษทอง ค้างอยู่จนกว่าจะกดปิดการ์ด (closeWinner)
     playVictory(); // เสียงประกาศผู้ถูกรางวัล (victory.mp3)
     playAfterSpin(); // เสียงเพิ่มเติมตอนผลสุ่มออก (afterspin.mp3)
-    sfx.hit(); // เสียงตู้มตอนผลออก
     setShake(true); // ผลออกปุ๊บ จอสั่น
     timersRef.current.push(setTimeout(() => setShake(false), 1000));
     setGoldFlash(true);
