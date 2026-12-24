@@ -257,6 +257,7 @@ function ticketStyle(code: string, idx: number, n: number) {
 
 /* ---------- เสียงจากไฟล์ของผู้ใช้ (public/sound) ---------- */
 const SPIN_SRC = "/sound/spin.mp3"; // เสียงตอนสุ่ม (วนลูปจนเลขหลักสุดท้ายหยุด)
+const SMASH_SRC = "/sound/smash.mp3"; // เสียงตอนค้อนกระทบปุ่ม
 const NUMBER_SRC = "/sound/number.mp3"; // เสียงตอนเลขหยุดทีละหลัก
 const VICTORY_SRC = "/sound/victory.mp3"; // เสียงตอนสุ่มครบทุกหลักแล้ว (ประกาศผู้ถูกรางวัล)
 const AFTERSPIN_SRC = "/sound/afterspin.mp3"; // เสียงเพิ่มเติมตอนผลสุ่มออก (เล่นพร้อมเสียงประกาศผู้ถูกรางวัล)
@@ -293,6 +294,25 @@ function playNumber() {
   if (typeof window === "undefined") return;
   const a = new Audio(NUMBER_SRC); // สร้างใหม่ทุกครั้ง เสียงซ้อนกันได้ถ้าเลขหยุดถี่
   void a.play().catch(() => {});
+}
+
+let smashAudio: HTMLAudioElement | null = null;
+function prepareSmash() {
+  if (typeof window === "undefined") return;
+  if (!smashAudio) {
+    smashAudio = new Audio(SMASH_SRC);
+    smashAudio.preload = "auto";
+  }
+}
+function playSmash() {
+  prepareSmash();
+  if (!smashAudio) return;
+  try {
+    smashAudio.currentTime = 0;
+  } catch {
+    /* ยังโหลดไม่เสร็จ เล่นจากต้นอยู่แล้ว */
+  }
+  void smashAudio.play().catch(() => {});
 }
 
 let victoryAudio: HTMLAudioElement | null = null;
@@ -416,7 +436,7 @@ const sfx = {
   swing() {
     noise(0.38, { vol: 0.16, freq: 400, sweepTo: 3200 });
   },
-  // ค้อนกระทบปุ่ม ปุ่มแตก
+  // เสียงตู้มตอนผลออก
   hit() {
     tone(180, 0.38, { type: "sine", vol: 0.55, to: 35 });
     noise(0.28, { vol: 0.5, freq: 1800, sweepTo: 600 });
@@ -626,6 +646,7 @@ export default function SpinPage() {
 
   // โหลดไฟล์เสียงไว้ล่วงหน้า จะได้เล่นทันทีตอนกดสุ่ม
   useEffect(() => {
+    prepareSmash();
     prepareSpin();
     prepareVictory();
     prepareAfterSpin();
@@ -1120,7 +1141,7 @@ export default function SpinPage() {
     setHammer(true);
     fxRef.current = [
       setTimeout(() => {
-        sfx.hit();
+        playSmash(); // เสียงค้อนกระทบปุ่ม (smash.mp3)
         setQuake(true);
         spin();
       }, HIT_MS),
