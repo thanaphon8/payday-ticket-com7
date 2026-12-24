@@ -127,9 +127,32 @@ export default function Popup({ onOpen }: { onOpen: () => void }) {
         } fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-5`}
       >
         <div
-          className={closing ? "pd-popup-card-out" : "pd-popup-card-in"}
-          onClick={(e) => e.stopPropagation()}
+          className={`flex flex-col items-end gap-2 ${closing ? "pd-popup-card-out" : "pd-popup-card-in"}`}
+          onClick={(e) => {
+            // แตะที่ว่างข้างปุ่ม X = แตะพื้นหลัง (ปิด)
+            if (e.target !== e.currentTarget) e.stopPropagation();
+          }}
         >
+          {/* ปุ่ม X นอกกรอบ เหนือมุมขวาบนของการ์ด ใช้ร่วมกันทั้ง popup รูปและวิดีโอ */}
+          <button
+            type="button"
+            aria-label="ปิด"
+            onClick={() => close()}
+            className="flex flex-none h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white ring-1 ring-white/30 backdrop-blur-sm transition hover:bg-white/30 active:scale-95"
+          >
+            <svg
+              aria-hidden
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2.5}
+              strokeLinecap="round"
+              className="h-5 w-5"
+            >
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+
           {stage === "image" ? (
             // การ์ด: กรอบพอดีกับรูป (ความกว้างคงที่ ความสูงตามสัดส่วนรูป) แตะที่การ์ด = ไปหน้าซื้อตั๋ว
             <div
@@ -151,7 +174,7 @@ export default function Popup({ onOpen }: { onOpen: () => void }) {
                 src={POPUP_IMG}
                 alt={POPUP_ALT}
                 draggable={false}
-                className="block h-auto max-h-[calc(100dvh-2.5rem)] w-full select-none bg-[#1f1f1f] object-contain"
+                className="block h-auto max-h-[calc(100dvh-5.75rem)] w-full select-none bg-[#1f1f1f] object-contain"
               />
 
               {/* ช่อง "ไม่แสดงวันนี้" อยู่ในการ์ด กึ่งกลางด้านล่าง (แตะที่ช่องนี้ไม่ไปหน้าซื้อตั๋ว) */}
@@ -182,7 +205,7 @@ export default function Popup({ onOpen }: { onOpen: () => void }) {
                 playsInline
                 preload="auto"
                 disablePictureInPicture
-                className="block h-auto max-h-[calc(100dvh-3rem)] w-full select-none object-contain"
+                className="block h-auto max-h-[calc(100dvh-6.25rem)] w-full select-none object-contain"
               />
               {/* ช่อง "ไม่แสดงวันนี้" กึ่งกลางด้านล่าง แบบเดียวกับ popup รูป */}
               <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-black/80 via-black/40 to-transparent px-4 pb-3 pt-10">
