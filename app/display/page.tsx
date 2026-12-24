@@ -10,7 +10,16 @@ const JAR_COLS = 7; // จำนวนตั๋วต่อ 1 ชั้นใน
 const JAR_ROW_MAX = 5; // ระยะห่างชั้นสูงสุด (% ของความสูงโหล) ตอนตั๋วน้อย
 const JAR_FILL = 20; // ตอนตั๋วเยอะ กองจะสูงถึงกี่ % ของโหล
 const TICKET_W = 13; // ความกว้างตั๋ว (% ของความกว้างโหล)
-const JAR_H = 138.5; // ความสูงโหล (cqw) = เวที 177.78 ลบส่วนล่าง 31, padding 3 และฝา 5.3 (ใช้แปลง % เป็นระยะเลื่อนตั๋ว)
+// จอแนวนอน 16:9: แบ่งเวทีเป็น 2 ฝั่ง แต่ละฝั่งเป็น container ของตัวเอง (cqw ข้างใน = % ความกว้างของฝั่งนั้น)
+const LAND_FIT = "min(100cqw, 177.78cqh)"; // ความกว้างของกรอบ 16:9 ที่ใหญ่สุดในจอ (จอ 16:9 = เต็มจอพอดี)
+const LAND_L_MAX = 62; // ฝั่งซ้าย (โหล) กว้างได้สูงสุดกี่ % ของ LAND_FIT (จอ 16:9 = 44 / จอกว้างกว่านั้นโหลขยายเติมที่ว่าง)
+const LAND_R = 52; // ความกว้างฝั่งขวา (ชื่องาน เวลา ยอดขาย) % ของ LAND_FIT
+const LAND_JAR_TOP = 3; // ระยะบนโหล (cqw ของฝั่งซ้าย)
+const LAND_JAR_BOTTOM = 10; // ระยะล่างโหล (cqw ของฝั่งซ้าย)
+const LAND_JAR_H = `(100cqh - ${LAND_JAR_TOP + LAND_JAR_BOTTOM + 5.3}cqw)`; // ความสูงโหลแนวนอน = ฝั่งซ้าย ลบขอบบนล่างและฝา 5.3
+const LAND_ROW_MAX = 4; // เหมือน JAR_ROW_MAX แต่ของแนวนอน
+const LAND_FILL = 16; // เหมือน JAR_FILL แต่ของแนวนอน (รวมความสูงตั๋วชั้นบนสุดแล้ว กองสูงราว 1/4 ของโหล)
+const JAR_H = "(100cqh - 39.3cqw)"; // ความสูงโหลแนวตั้ง = เวที ลบส่วนล่าง 31, padding 3 และฝา 5.3 (ใช้แปลง % เป็นระยะเลื่อนตั๋ว)
 const FPS_WAIT_MS = 4000; // รอตั๋วตอนเปิดหน้าหล่นเสร็จก่อนเริ่มวัดความลื่น
 const FPS_WINDOW_MS = 2000; // วัดความลื่นช่วงละกี่ ms
 const FPS_WINDOWS = 12; // วัดกี่ช่วงแล้วเลิก (ครอบคลุมการเขย่าโหล 2 รอบ)
@@ -28,7 +37,8 @@ const SHAKE_EVERY_MS = 10000; // เขย่าโหลทุกกี่ ms
 const SHAKE_DUR_MS = 1300; // เขย่าโหลนานกี่ ms
 const LOGO_SRC = "/img/com.png";
 const QR_SRC = "/img/qr.png"; // รูป QR code เข้าเว็บซื้อตั๋ว (ใส่ไฟล์ที่ public/img/qr.png)
-const END_AT = new Date("2026-12-25T00:00:00+07:00").getTime(); // นับถอยหลังถึง 00:00 น. 25 ธ.ค. 2569 (เวลาไทย)
+const END_AT = new Date("2026-12-25T13:30:00+07:00").getTime(); // นับถอยหลังถึง 13:30 น. 25 ธ.ค. 2569 (เวลาไทย)
+const END_LABEL = "ถึงวันที่ 25 ธันวาคม เวลา 13:30 น."; // ต้องตรงกับ END_AT
 
 type PoolTicket = { code: string; empCode: string };
 // ตั๋วที่วาดอยู่ในโหล (ลำดับใน array = ลำดับชั้น ตัวแรกอยู่ล่างสุด)
@@ -52,12 +62,13 @@ function hash(s: string) {
 }
 const r01 = (s: string, k: number) => (hash(`${s}:${k}`) % 1000) / 1000;
 
-function ticketStyle(code: string, idx: number, n: number) {
+function ticketStyle(code: string, idx: number, n: number, land: boolean) {
   const rows = Math.max(1, Math.ceil(n / JAR_COLS));
   const row = Math.floor(idx / JAR_COLS);
   const inRow = row === rows - 1 ? n - row * JAR_COLS : JAR_COLS;
   const pos = idx - row * JAR_COLS;
-  const rowH = rows > 1 ? Math.min(JAR_ROW_MAX, JAR_FILL / (rows - 1)) : JAR_ROW_MAX;
+  const rowMax = land ? LAND_ROW_MAX : JAR_ROW_MAX;
+  const rowH = rows > 1 ? Math.min(rowMax, (land ? LAND_FILL : JAR_FILL) / (rows - 1)) : rowMax;
   const colW = (100 - TICKET_W) / inRow;
   return {
     left: Math.min(100 - TICKET_W, Math.max(0, (pos + 0.5) * colW + (r01(code, 1) - 0.5) * colW * 0.9)),
@@ -248,6 +259,13 @@ const SPARKLES = [
   { l: 70, t: 8, s: 3, d: 0.2 },
   { l: 50, t: 92, s: 3, d: 0.9 },
 ];
+// ดาวรอบโหล (จอแนวนอน)
+const LAND_STARS = [
+  { l: 1, t: 8, s: 7, r: -15, d: 0, pale: false },
+  { l: 90, t: 5, s: 6, r: 12, d: 0.4, pale: true },
+  { l: -1, t: 100, s: 6, r: -10, d: 0.7, pale: false },
+  { l: 94, t: 102, s: 6, r: 10, d: 0.2, pale: false },
+];
 // ตั๋วลอยตกแต่ง (l/t/w = cqw, r = องศา, o = ความโปร่ง, z = ลำดับชั้น)
 const FLOATERS = [
   { l: 80.5, t: 5, w: 16, r: 18, o: 1, z: 25 },
@@ -355,8 +373,8 @@ const StatCard = memo(function StatCard({ icon, title, target, unit }: { icon: "
 });
 
 // ตั๋ว 1 ใบในโหล (n = จำนวนตั๋วในโหล)
-const JarTicketView = memo(function JarTicketView({ t, n, shakeN, lite }: { t: JarTicket; n: number; shakeN: number; lite: boolean }) {
-  const s = ticketStyle(t.code, t.slot, n);
+const JarTicketView = memo(function JarTicketView({ t, n, shakeN, lite, land }: { t: JarTicket; n: number; shakeN: number; lite: boolean; land: boolean }) {
+  const s = ticketStyle(t.code, t.slot, n, land);
   const tossed = shakeN > t.born; // เคยโดนเขย่าตั้งแต่ตั๋วใบนี้โผล่มา
   const delay = t.mode === "fall" ? t.delay : s.delay; // ตั๋วใหม่หล่นเรียงทีละใบ / ตั๋วตอนเปิดหน้าหล่นเรียงตามจังหวะ
   const still = tossed ? lite && r01(t.code, 10) < 0.5 : t.mode === "still"; // โหมดประหยัด: เขย่าแล้วกระเด็นแค่ครึ่งเดียว
@@ -379,7 +397,7 @@ const JarTicketView = memo(function JarTicketView({ t, n, shakeN, lite }: { t: J
           "--lift": `${s.lift.toFixed(1)}cqw`,
           "--gd": `${delay.toFixed(2)}s`,
           // วางตำแหน่งด้วย translate (ไม่ใช้ left/bottom) ตอนกองขยับจะได้ไม่ต้องคำนวณ layout ใหม่
-          translate: `${((s.left / TICKET_W) * 100).toFixed(2)}% ${((-s.bottom / 100) * JAR_H).toFixed(2)}cqw`,
+          translate: `${((s.left / TICKET_W) * 100).toFixed(2)}% calc(${land ? LAND_JAR_H : JAR_H} * ${(-s.bottom / 100).toFixed(4)})`,
           transform: anim === "none" ? `rotate(${s.rot}deg)` : undefined,
           animation: anim,
           transition: "translate 0.6s ease",
@@ -395,12 +413,21 @@ const JarTicketView = memo(function JarTicketView({ t, n, shakeN, lite }: { t: J
   );
 });
 
-const JarPile = memo(function JarPile({ jar, shakeN, lite }: { jar: JarTicket[]; shakeN: number; lite: boolean }) {
-  return jar.map((t) => <JarTicketView key={t.code} t={t} n={jar.length} shakeN={shakeN} lite={lite} />);
+const JarPile = memo(function JarPile({ jar, shakeN, lite, land }: { jar: JarTicket[]; shakeN: number; lite: boolean; land: boolean }) {
+  return jar.map((t) => <JarTicketView key={t.code} t={t} n={jar.length} shakeN={shakeN} lite={lite} land={land} />);
 });
 
 const noSubscribe = () => () => {};
 const readLiteParam = () => new URLSearchParams(window.location.search).get("lite");
+
+// จอแนวนอนหรือไม่ (เปลี่ยนตามเองเมื่อหมุนจอ/ย่อขยายหน้าต่าง)
+const LAND_QUERY = "(min-aspect-ratio: 1/1)";
+const subscribeLand = (cb: () => void) => {
+  const m = window.matchMedia(LAND_QUERY);
+  m.addEventListener("change", cb);
+  return () => m.removeEventListener("change", cb);
+};
+const readLand = () => window.matchMedia(LAND_QUERY).matches;
 
 // โหมดประหยัด: ?lite=1 บังคับเปิด / ?lite=0 บังคับปิด / ไม่ใส่ = วัดความลื่นหลังเปิดหน้าแล้วเปิดเองถ้าเครื่องช้า
 function useLite(ready: boolean) {
@@ -463,6 +490,7 @@ export default function DisplayPage() {
   const [qrFailed, setQrFailed] = useState(false);
   const [shakeN, setShakeN] = useState(0); // นับจำนวนครั้งที่เขย่าโหล
   const [shaking, setShaking] = useState(false); // กำลังเขย่าอยู่หรือไม่
+  const land = useSyncExternalStore(subscribeLand, readLand, () => true); // จอแนวนอน
   const lite = useLite(gate === "ok"); // โหมดประหยัด (เครื่องช้า)
 
   const jarRef = useRef<JarTicket[]>([]); // ตั๋วในโหลชุดล่าสุด
@@ -643,7 +671,7 @@ export default function DisplayPage() {
     };
   }, []);
 
-  const shell = `min-h-screen overflow-x-clip bg-[#0b0a12] text-white [color-scheme:dark] ${appFont.className}`;
+  const shell = `min-h-screen overflow-x-clip bg-[#5a040c] text-white [color-scheme:dark] ${appFont.className}`;
 
   if (gate !== "ok") {
     return (
@@ -655,6 +683,191 @@ export default function DisplayPage() {
       </div>
     );
   }
+
+  // ชิ้นส่วนที่ใช้ร่วมกันทั้งแนวตั้งและแนวนอน (ขนาดเป็น cqw อิง container ที่ครอบอยู่)
+  const renderStars = (list: typeof STARS) =>
+    list.map((s, i) => (
+      <Star
+        key={`s${i}`}
+        className="pd-star"
+        style={{ left: `${s.l}%`, top: `${s.t}cqw`, width: `${s.s}cqw`, height: `${s.s}cqw`, opacity: s.pale ? 0.7 : 1, animationDelay: `${s.d}s`, "--r": `${s.r}deg` } as CSSProperties}
+      />
+    ));
+  const renderSparkles = (list: typeof SPARKLES) =>
+    list.map((s, i) => (
+      <Sparkle
+        key={`k${i}`}
+        className="pd-spark"
+        style={{ left: `${s.l}%`, top: `${s.t}cqw`, width: `${s.s}cqw`, height: `${s.s}cqw`, animationDelay: `${s.d}s` }}
+      />
+    ));
+  const floaters = FLOATERS.map((f, i) => (
+    <div
+      key={`f${i}`}
+      aria-hidden
+      className="pd-ticket pd-float absolute flex flex-col items-center justify-center font-bold leading-none"
+      style={
+        {
+          left: `${f.l}cqw`,
+          top: `${f.t}cqw`,
+          width: `${f.w}cqw`,
+          aspectRatio: "56 / 32",
+          fontSize: `${f.w * 0.17}cqw`,
+          opacity: f.o,
+          zIndex: f.z,
+          "--r": `${f.r}deg`,
+          animationDelay: `${-i * 0.7}s`,
+        } as CSSProperties
+      }
+    >
+      <span>LUCKY</span>
+      <span>DRAW</span>
+      <span className="text-[0.8em]">★</span>
+    </div>
+  ));
+  const header = (
+    <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col items-center" style={{ paddingTop: "2cqw" }}>
+      <div className="pd-badge relative z-10 flex items-center justify-center rounded-full" style={{ height: "12cqw", minWidth: "26cqw", padding: "0 3cqw", marginBottom: "-2.5cqw" }}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={LOGO_SRC} alt="" draggable={false} className="block w-auto object-contain" style={{ height: "8.5cqw", maxWidth: "30cqw" }} />
+      </div>
+      <div className="pd-sign relative flex items-center justify-center" style={{ width: "82cqw", height: "20cqw" }}>
+        {BULBS.map((b, i) => (
+          <span key={i} aria-hidden className="pd-bulb" style={{ left: `${b.x}%`, top: `${b.y}%` }} />
+        ))}
+        {[0, 1].map((g) => (
+          <div key={g} aria-hidden className="pd-bulbs-on" style={{ animationDelay: `${g * -0.6}s` }}>
+            {BULBS.map((b, i) => (i % 2 === g ? <span key={i} className="pd-bulb" style={{ left: `${b.x}%`, top: `${b.y}%` }} /> : null))}
+          </div>
+        ))}
+        <Crown className="pd-star absolute" style={{ left: "6cqw", top: "-8.5cqw", width: "13cqw", height: "10cqw", "--r": "-14deg" } as CSSProperties} />
+        <div className="relative whitespace-nowrap font-extrabold" style={{ fontSize: "10.6cqw", lineHeight: 1.1 }}>
+          <span aria-hidden className="inline-block" style={{ color: "#c8101c", textShadow: TITLE_OUTLINE }}>
+            LUCKY DRAW
+          </span>
+          <span className="pd-gold-text pd-title-front absolute inset-0">LUCKY DRAW</span>
+          <span aria-hidden className="pd-gleam">
+            <span>LUCKY DRAW</span>
+          </span>
+        </div>
+      </div>
+    </header>
+  );
+  const timer = (
+    <>
+      <div className="relative z-10 flex items-center" style={{ gap: "1.5cqw", marginBottom: "-1.5cqw" }}>
+        <Burst />
+        <div className="pd-pill-red relative flex items-center justify-center rounded-full" style={{ width: "50cqw", height: "10cqw", marginLeft: "4cqw" }}>
+          <AlarmClock className="absolute" style={{ left: "-7cqw", top: "-3cqw", width: "15cqw", height: "15cqw" }} />
+          <span className="font-extrabold leading-none text-[#fff6dc]" style={{ fontSize: "6cqw", paddingLeft: "6cqw" }}>
+            เริ่มในอีก
+          </span>
+        </div>
+        <Burst flip />
+      </div>
+      <div className="pd-timer flex items-center justify-center" style={{ width: "80cqw", height: "22cqw", paddingTop: "1cqw" }} role="timer" aria-live="off">
+        <Countdown />
+      </div>
+      <div className="pd-pill-gold flex items-center whitespace-nowrap rounded-full font-bold text-[#7a1008]" style={{ marginTop: "2.2cqw", gap: "2cqw", padding: "0.5cqw 3.5cqw", fontSize: "3.8cqw" }}>
+        <Star style={{ width: "3.6cqw", height: "3.6cqw", filter: "brightness(0.82)" }} />
+        {END_LABEL}
+        <Star style={{ width: "3.6cqw", height: "3.6cqw", filter: "brightness(0.82)" }} />
+      </div>
+    </>
+  );
+  const jarView = (
+    <section
+      aria-label="โหลตั๋ว Lucky Draw"
+      className="relative z-10 flex min-h-0 w-full flex-1 flex-col items-center"
+      style={{ padding: land ? `${LAND_JAR_TOP}cqw 5cqw ${LAND_JAR_BOTTOM}cqw` : "1cqw 5cqw 2cqw" }}
+    >
+      {/* ฝา + โหล: เขย่าขึ้นลงทุก SHAKE_EVERY_MS */}
+      <div className={`relative flex min-h-0 w-full flex-1 flex-col items-center${shaking ? " pd-shake" : ""}`}>
+      <div className="pd-lid relative z-20 flex-none" style={{ width: "58cqw", height: "6.5cqw", borderRadius: "2.4cqw", marginBottom: "-1.2cqw" }} />
+      <div className="pd-jar relative min-h-0 w-full flex-1 overflow-hidden" style={{ borderRadius: "13cqw 13cqw 10cqw 10cqw" }}>
+        <JarPile jar={jar} shakeN={shakeN} lite={lite} land={land} />
+
+        {total === 0 && (
+          <p className="absolute inset-x-0 text-center text-white/60" style={{ bottom: "8cqw", fontSize: "5cqw" }}>
+            โหลว่างเปล่า
+          </p>
+        )}
+
+        {/* จอแนวตั้ง: เวลานับถอยหลังอยู่บนโหล */}
+        {!land && (
+          <div className="absolute inset-x-0 z-30 flex flex-col items-center" style={{ top: "31cqw" }}>
+            {timer}
+          </div>
+        )}
+
+        {/* ตั๋วเอฟเฟกต์ +N ใบ หล่นลงโหลเมื่อมีคนซื้อ */}
+        {drop && (
+          <div
+            key={`drop${drop.id}`}
+            aria-hidden
+            className="pd-fx pointer-events-none absolute"
+            style={{ left: "50%", bottom: "4%", width: "36%", marginLeft: "-18%", zIndex: 15, animation: `pdFxDrop ${FX_MS}ms cubic-bezier(.3,1.1,.5,1) both` }}
+          >
+            <span className="absolute" style={{ inset: "-5cqw", background: "radial-gradient(closest-side, rgba(255, 213, 74, 0.95) 55%, transparent)" }} />
+            <div
+              className="pd-ticket relative flex flex-col items-center justify-center font-extrabold leading-none"
+              style={{ width: "100%", aspectRatio: "56 / 36", fontSize: "2.4cqw" }}
+            >
+              <span>LUCKY DRAW</span>
+              <span className="whitespace-nowrap text-[#ffe680]" style={{ fontSize: `${drop.n >= 100 ? 4.6 : 6}cqw`, marginTop: "0.8cqw" }}>
+                +{drop.n.toLocaleString("th-TH")} ใบ
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* ป้าย +N ใบใหม่ เมื่อมีคนซื้อ */}
+        {toast && (
+          <div
+            key={`toast${toast.id}`}
+            className="pd-toast pointer-events-none absolute left-1/2 z-30 whitespace-nowrap rounded-full bg-[#58cc02] font-extrabold text-white"
+            style={{
+              bottom: "34%",
+              fontSize: "5cqw",
+              padding: "1cqw 5cqw",
+              border: "0.6cqw solid #fff6c9",
+              boxShadow: "0 1cqw 0 #3a8f00, 0 0 5cqw rgba(125, 255, 107, 0.6)",
+            }}
+          >
+            +{toast.n} ใบใหม่
+          </div>
+        )}
+
+        {/* กระจกโหล: ขอบ + แสงสะท้อน + แสงวิ่งผ่าน */}
+        <div aria-hidden className="pd-glass">
+          <span className="pd-glass-shine" />
+          <span className="absolute rounded-full bg-white/25 blur-[1px]" style={{ left: "4cqw", top: "6cqw", bottom: "30cqw", width: "2.4cqw" }} />
+          <span className="absolute rounded-full bg-white/15" style={{ left: "9cqw", top: "14cqw", bottom: "40cqw", width: "0.9cqw" }} />
+        </div>
+      </div>
+      </div>
+    </section>
+  );
+  const stats = (
+    <section
+      aria-label="สรุปการขายตั๋ว"
+      aria-live="polite"
+      className="relative z-10 grid w-full flex-none"
+      style={{ gridTemplateColumns: "1.08fr 1.18fr 0.94fr", gap: "2.8cqw", padding: "0 5cqw 4cqw", height: "31cqw" }}
+    >
+      <StatCard icon="people" title="ผู้ซื้อเข้าซุ้มทั้งหมด" target={sold?.booth} unit="ชุด" />
+      <StatCard icon="ticket" title="ตั๋ว LUCKY DRAW ทั้งหมด" target={sold?.lucky} unit="ใบ" />
+
+      <div className="pd-flat flex min-w-0 flex-col items-center" style={{ padding: "0.8cqw 0.8cqw 0.8cqw" }}>
+        <div className="relative min-h-0 w-full flex-1">
+          {!qrFailed && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={QR_SRC} alt="QR code เข้าเว็บซื้อตั๋ว" onError={() => setQrFailed(true)} className="absolute inset-0 h-full w-full object-contain" />
+          )}
+        </div>
+      </div>
+    </section>
+  );
 
   return (
     <div className={`${shell} flex h-screen items-center justify-center overflow-hidden`}>
@@ -708,7 +921,7 @@ export default function DisplayPage() {
         @keyframes pdRise {
           0% { transform: translateY(0) translateX(0); opacity: 0; }
           10% { opacity: 0.9; }
-          100% { transform: translateY(-175cqw) translateX(4cqw); opacity: 0; }
+          100% { transform: translateY(var(--rise, -175cqw)) translateX(4cqw); opacity: 0; }
         }
         @keyframes pdBlink {
           0%, 100% { opacity: 1; }
@@ -912,22 +1125,32 @@ export default function DisplayPage() {
           .pd-rays, .pd-ember, .pd-star, .pd-spark, .pd-float, .pd-bulbs-on, .pd-chev, .pd-glass-shine, .pd-podium::after, .pd-lid::after, .pd-pop, .pd-toast, .pd-shake, .pd-fx { animation: none; }
           .pd-gleam { display: none; }
         }
+        /* จอแนวนอน 16:9 */
+        .pd-land { --rise: -110cqh; }
+        .pd-land .pd-rays { left: 71%; top: 14cqw; width: 150cqw; height: 150cqw; margin: -75cqw 0 0 -75cqw; }
+        .pd-land .pd-ember { box-shadow: 0 0 0.8cqw 0.2cqw rgba(255, 200, 60, 0.9); }
+        .pd-land .pd-base { height: min(8cqw, 14.2cqh); }
+        .pd-land .pd-podium { bottom: 0; }
         /* โหมดประหยัด: หยุดของตกแต่ง เหลือหลอดไฟ นาฬิกา และตั๋ว */
         .pd-lite .pd-rays, .pd-lite .pd-star, .pd-lite .pd-spark, .pd-lite .pd-float, .pd-lite .pd-podium::after, .pd-lite .pd-lid::after { animation: none; }
         .pd-lite .pd-ember, .pd-lite .pd-gleam, .pd-lite .pd-glass-shine { display: none; }
       `}</style>
 
-      {/* เวที 9:16 แนวตั้ง: พอดีจอทั้งแนวตั้งและแนวนอน */}
+      {/* เวทีเต็มจอ: แนวนอนออกแบบที่ 16:9 / แนวตั้งที่ 9:16 สัดส่วนอื่นยืดโหลและช่องไฟให้เต็มจอ */}
       <div
-        className={`pd-stage relative flex flex-col items-center overflow-hidden${lite ? " pd-lite" : ""}`}
-        style={{ width: "min(100vw, 56.25vh)", height: "min(100vh, 177.78vw)", containerType: "size" }}
+        className={`pd-stage relative flex flex-col items-center overflow-hidden${land ? " pd-land" : ""}${lite ? " pd-lite" : ""}`}
+        style={{
+          width: land ? "100vw" : "min(100vw, 66vh)",
+          height: "100vh",
+          containerType: "size",
+        }}
       >
         <h1 className="sr-only">Lucky Draw Display</h1>
 
         <div aria-hidden className="pd-rays" />
         <div aria-hidden className="pd-vignette" />
         <div aria-hidden className="pd-base" />
-        <div aria-hidden className="pd-podium" />
+        {!land && <div aria-hidden className="pd-podium" />}
 
         {/* ประกายไฟลอยขึ้น */}
         {EMBERS.map((e, i) => (
@@ -935,196 +1158,46 @@ export default function DisplayPage() {
             key={`e${i}`}
             aria-hidden
             className="pd-ember"
-            style={{ left: `${e.l}%`, width: `${e.s}cqw`, height: `${e.s}cqw`, animationDuration: `${e.u}s`, animationDelay: `${e.d}s` }}
+            style={{ left: `${e.l}%`, width: `${land ? e.s / 2 : e.s}cqw`, height: `${land ? e.s / 2 : e.s}cqw`, animationDuration: `${e.u}s`, animationDelay: `${e.d}s` }}
           />
         ))}
 
-        {/* ดาว + ประกายระยิบ */}
-        {STARS.map((s, i) => (
-          <Star
-            key={`s${i}`}
-            className="pd-star"
-            style={{ left: `${s.l}%`, top: `${s.t}cqw`, width: `${s.s}cqw`, height: `${s.s}cqw`, opacity: s.pale ? 0.7 : 1, animationDelay: `${s.d}s`, "--r": `${s.r}deg` } as CSSProperties}
-          />
-        ))}
-        {SPARKLES.map((s, i) => (
-          <Sparkle
-            key={`k${i}`}
-            className="pd-spark"
-            style={{ left: `${s.l}%`, top: `${s.t}cqw`, width: `${s.s}cqw`, height: `${s.s}cqw`, animationDelay: `${s.d}s` }}
-          />
-        ))}
-
-        {/* ตั๋วลอยตกแต่ง */}
-        {FLOATERS.map((f, i) => (
-          <div
-            key={`f${i}`}
-            aria-hidden
-            className="pd-ticket pd-float absolute flex flex-col items-center justify-center font-bold leading-none"
-            style={
-              {
-                left: `${f.l}cqw`,
-                top: `${f.t}cqw`,
-                width: `${f.w}cqw`,
-                aspectRatio: "56 / 32",
-                fontSize: `${f.w * 0.17}cqw`,
-                opacity: f.o,
-                zIndex: f.z,
-                "--r": `${f.r}deg`,
-                animationDelay: `${-i * 0.7}s`,
-              } as CSSProperties
-            }
-          >
-            <span>LUCKY</span>
-            <span>DRAW</span>
-            <span className="text-[0.8em]">★</span>
-          </div>
-        ))}
-
-        {/* โลโก้ + ป้ายไฟชื่องาน (อยู่เหนือโหล) */}
-        <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col items-center" style={{ paddingTop: "2cqw" }}>
-          <div className="pd-badge relative z-10 flex items-center justify-center rounded-full" style={{ height: "12cqw", minWidth: "26cqw", padding: "0 3cqw", marginBottom: "-2.5cqw" }}>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={LOGO_SRC} alt="" draggable={false} className="block w-auto object-contain" style={{ height: "8.5cqw", maxWidth: "30cqw" }} />
-          </div>
-          <div className="pd-sign relative flex items-center justify-center" style={{ width: "82cqw", height: "20cqw" }}>
-            {BULBS.map((b, i) => (
-              <span key={i} aria-hidden className="pd-bulb" style={{ left: `${b.x}%`, top: `${b.y}%` }} />
-            ))}
-            {[0, 1].map((g) => (
-              <div key={g} aria-hidden className="pd-bulbs-on" style={{ animationDelay: `${g * -0.6}s` }}>
-                {BULBS.map((b, i) => (i % 2 === g ? <span key={i} className="pd-bulb" style={{ left: `${b.x}%`, top: `${b.y}%` }} /> : null))}
+        {land ? (
+          <div className="flex h-full w-full justify-evenly" style={{ padding: `0 calc(${LAND_FIT} * 0.015)`, gap: `calc(${LAND_FIT} * 0.01)` }}>
+            {/* ฝั่งซ้าย: โหลตั๋ว */}
+            <div className="relative flex min-w-0 flex-1 flex-col" style={{ maxWidth: `calc(${LAND_FIT} * ${LAND_L_MAX / 100})`, containerType: "size" }}>
+              <div aria-hidden className="pd-podium" />
+              {renderStars(LAND_STARS)}
+              {jarView}
+            </div>
+            {/* ฝั่งขวา: ชื่องาน + นับถอยหลัง + ยอดขาย / QR */}
+            <div className="relative flex flex-none flex-col" style={{ width: `calc(${LAND_FIT} * ${LAND_R / 100})`, containerType: "size" }}>
+              {renderStars(STARS.filter((x) => x.t < 30))}
+              {renderSparkles(SPARKLES.filter((x) => x.t < 30))}
+              {floaters}
+              {header}
+              <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center" style={{ marginTop: "32cqw" }}>
+                {timer}
               </div>
-            ))}
-            <Crown className="pd-star absolute" style={{ left: "6cqw", top: "-8.5cqw", width: "13cqw", height: "10cqw", "--r": "-14deg" } as CSSProperties} />
-            <div className="relative whitespace-nowrap font-extrabold" style={{ fontSize: "10.6cqw", lineHeight: 1.1 }}>
-              <span aria-hidden className="inline-block" style={{ color: "#c8101c", textShadow: TITLE_OUTLINE }}>
-                LUCKY DRAW
-              </span>
-              <span className="pd-gold-text pd-title-front absolute inset-0">LUCKY DRAW</span>
-              <span aria-hidden className="pd-gleam">
-                <span>LUCKY DRAW</span>
-              </span>
+              {stats}
             </div>
           </div>
-        </header>
-
-        {/* โหลแก้วเกือบเต็มจอ: ตั๋วกองอยู่ก้นโหล / ข้อความนับถอยหลังอยู่บนโหล */}
-        <section
-          aria-label="โหลตั๋ว Lucky Draw"
-          className="relative z-10 flex min-h-0 w-full flex-1 flex-col items-center"
-          style={{ padding: "1cqw 5cqw 2cqw" }}
-        >
-          {/* ฝา + โหล: เขย่าขึ้นลงทุก SHAKE_EVERY_MS */}
-          <div className={`relative flex min-h-0 w-full flex-1 flex-col items-center${shaking ? " pd-shake" : ""}`}>
-          <div className="pd-lid relative z-20 flex-none" style={{ width: "58cqw", height: "6.5cqw", borderRadius: "2.4cqw", marginBottom: "-1.2cqw" }} />
-          <div className="pd-jar relative min-h-0 w-full flex-1 overflow-hidden" style={{ borderRadius: "13cqw 13cqw 10cqw 10cqw" }}>
-            <JarPile jar={jar} shakeN={shakeN} lite={lite} />
-
-            {total === 0 && (
-              <p className="absolute inset-x-0 text-center text-white/60" style={{ bottom: "8cqw", fontSize: "5cqw" }}>
-                โหลว่างเปล่า
-              </p>
-            )}
-
-            {/* ข้อความบนโหล: เหลือเวลา + นับถอยหลัง + วันสิ้นสุด */}
-            <div className="absolute inset-x-0 z-30 flex flex-col items-center" style={{ top: "31cqw" }}>
-              <div className="relative z-10 flex items-center" style={{ gap: "1.5cqw", marginBottom: "-1.5cqw" }}>
-                <Burst />
-                <div className="pd-pill-red relative flex items-center justify-center rounded-full" style={{ width: "50cqw", height: "10cqw", marginLeft: "4cqw" }}>
-                  <AlarmClock className="absolute" style={{ left: "-7cqw", top: "-3cqw", width: "15cqw", height: "15cqw" }} />
-                  <span className="font-extrabold leading-none text-[#fff6dc]" style={{ fontSize: "6cqw", paddingLeft: "6cqw" }}>
-                    เหลือเวลา
-                  </span>
-                </div>
-                <Burst flip />
-              </div>
-              <div className="pd-timer flex items-center justify-center" style={{ width: "80cqw", height: "22cqw", paddingTop: "1cqw" }} role="timer" aria-live="off">
-                <Countdown />
-              </div>
-              <div className="pd-pill-gold flex items-center whitespace-nowrap rounded-full font-bold text-[#7a1008]" style={{ marginTop: "2.2cqw", gap: "3cqw", padding: "0.5cqw 5cqw", fontSize: "3.8cqw" }}>
-                <Star style={{ width: "3.6cqw", height: "3.6cqw", filter: "brightness(0.82)" }} />
-                ถึงวันที่ 25 ธันวาคม
-                <Star style={{ width: "3.6cqw", height: "3.6cqw", filter: "brightness(0.82)" }} />
-              </div>
-            </div>
-
-            {/* ตั๋วเอฟเฟกต์ +N ใบ หล่นลงโหลเมื่อมีคนซื้อ */}
-            {drop && (
-              <div
-                key={`drop${drop.id}`}
-                aria-hidden
-                className="pd-fx pointer-events-none absolute"
-                style={{ left: "50%", bottom: "4%", width: "36%", marginLeft: "-18%", zIndex: 15, animation: `pdFxDrop ${FX_MS}ms cubic-bezier(.3,1.1,.5,1) both` }}
-              >
-                <span className="absolute" style={{ inset: "-5cqw", background: "radial-gradient(closest-side, rgba(255, 213, 74, 0.95) 55%, transparent)" }} />
-                <div
-                  className="pd-ticket relative flex flex-col items-center justify-center font-extrabold leading-none"
-                  style={{ width: "100%", aspectRatio: "56 / 36", fontSize: "2.4cqw" }}
-                >
-                  <span>LUCKY DRAW</span>
-                  <span className="whitespace-nowrap text-[#ffe680]" style={{ fontSize: `${drop.n >= 100 ? 4.6 : 6}cqw`, marginTop: "0.8cqw" }}>
-                    +{drop.n.toLocaleString("th-TH")} ใบ
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {/* ป้าย +N ใบใหม่ เมื่อมีคนซื้อ */}
-            {toast && (
-              <div
-                key={`toast${toast.id}`}
-                className="pd-toast pointer-events-none absolute left-1/2 z-30 whitespace-nowrap rounded-full bg-[#58cc02] font-extrabold text-white"
-                style={{
-                  bottom: "34%",
-                  fontSize: "5cqw",
-                  padding: "1cqw 5cqw",
-                  border: "0.6cqw solid #fff6c9",
-                  boxShadow: "0 1cqw 0 #3a8f00, 0 0 5cqw rgba(125, 255, 107, 0.6)",
-                }}
-              >
-                +{toast.n} ใบใหม่
-              </div>
-            )}
-
-            {/* กระจกโหล: ขอบ + แสงสะท้อน + แสงวิ่งผ่าน */}
-            <div aria-hidden className="pd-glass">
-              <span className="pd-glass-shine" />
-              <span className="absolute rounded-full bg-white/25 blur-[1px]" style={{ left: "4cqw", top: "6cqw", bottom: "30cqw", width: "2.4cqw" }} />
-              <span className="absolute rounded-full bg-white/15" style={{ left: "9cqw", top: "14cqw", bottom: "40cqw", width: "0.9cqw" }} />
-            </div>
-          </div>
-          </div>
-        </section>
-
-        {/* 3 ช่องด้านล่าง: ตั๋วเข้าซุ้ม / Lucky Draw / QR code */}
-        <section
-          aria-label="สรุปการขายตั๋ว"
-          aria-live="polite"
-          className="relative z-10 grid w-full flex-none"
-          style={{ gridTemplateColumns: "1.08fr 1.18fr 0.94fr", gap: "2.8cqw", padding: "0 5cqw 4cqw", height: "31cqw" }}
-        >
-          <StatCard icon="people" title="ผู้ซื้อเข้าซุ้มทั้งหมด" target={sold?.booth} unit="ชุด" />
-          <StatCard icon="ticket" title="ตั๋ว LUCKY DRAW ทั้งหมด" target={sold?.lucky} unit="ใบ" />
-
-          <div className="pd-flat flex min-w-0 flex-col items-center" style={{ padding: "0.8cqw 0.8cqw 0.8cqw" }}>
-            <div className="relative min-h-0 w-full flex-1">
-              {!qrFailed && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={QR_SRC} alt="QR code เข้าเว็บซื้อตั๋ว" onError={() => setQrFailed(true)} className="absolute inset-0 h-full w-full object-contain" />
-              )}
-            </div>
-            <p className="whitespace-nowrap text-center font-bold text-[#fff1c4]" style={{ fontSize: "3cqw", marginTop: "0.8cqw" }}>
-              สแกนเพื่อซื้อ
-            </p>
-          </div>
-        </section>
+        ) : (
+          <>
+            {renderStars(STARS)}
+            {renderSparkles(SPARKLES)}
+            {floaters}
+            {header}
+            {jarView}
+            {stats}
+          </>
+        )}
 
         {note && (
           <p
             role="alert"
             className="absolute inset-x-0 bottom-0 z-40 text-center font-medium text-red-300"
-            style={{ fontSize: "2.4cqw", padding: "1cqw" }}
+            style={{ fontSize: land ? "1.3cqw" : "2.4cqw", padding: land ? "0.3cqw" : "1cqw" }}
           >
             {note}
           </p>
