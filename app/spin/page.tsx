@@ -1165,6 +1165,23 @@ export default function SpinPage() {
         setShowSettings(false);
         return;
       }
+      // N = เปิดหน้าตั้งค่าจำนวนคน / กดอีกครั้ง = บันทึกและปิด (ใช้ e.code จึงกดได้ทั้งแป้นไทยและอังกฤษ)
+      if (e.code === "KeyN") {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || gate !== "ok") return;
+        if (isTyping(e.target as HTMLElement | null)) return;
+        e.preventDefault();
+        if (showSettings) setShowSettings(false);
+        else if (!spinning && !hammer && !winner) setShowSettings(true);
+        return;
+      }
+      // ลูกศรขึ้น/ลง ตอนเปิดหน้าตั้งค่า = เพิ่ม/ลดจำนวนคน (กดค้างได้)
+      if (showSettings && (e.code === "ArrowUp" || e.code === "ArrowDown")) {
+        e.preventDefault(); // กันหน้าเลื่อน
+        const step = e.code === "ArrowUp" ? 1 : -1;
+        const max = Math.max(1, Math.min(MAX_BATCH, total));
+        setBatch((n) => Math.max(1, Math.min(max, Math.min(n, max) + step)));
+        return;
+      }
       const isSpace = e.code === "Space";
       const isEnter = e.code === "Enter" || e.code === "NumpadEnter";
       if (!isSpace && !isEnter) return;
@@ -2357,8 +2374,9 @@ export default function SpinPage() {
                                 onClick={() => setShowSettings(false)}
                                 className="mt-3 w-full rounded-xl bg-[#ffc83d] py-2 text-sm font-extrabold text-[#2a0a12] transition active:scale-95"
                               >
-                                ตกลง
+                                บันทึก (N)
                               </button>
+                              <p className="mt-2 text-center text-[11px] text-white/60">กด ↑ ↓ เพื่อปรับจำนวน</p>
                             </div>
                           )}
                         </div>
