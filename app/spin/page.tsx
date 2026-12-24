@@ -31,6 +31,11 @@ const WIN_BULBS_Y = 6; // จำนวนหลอดไฟขอบซ้าย
 const CURSOR_HIDE_MS = 5000; // ไม่ขยับเมาส์กี่ ms แล้วซ่อนเมาส์
 const LOGO_SRC = "/img/com.png"; // โลโก้บนหัวตู้และโหลตั๋ว
 const STRIP = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]; // แถบตัวเลขที่เลื่อนวนในแต่ละหลัก
+// ตัวเลขวิ่งตอนสุ่ม: ล็อกจังหวะไว้ที่ STRIP_FPS ภาพ/วินาที ให้เห็นเหมือนกันทุกจอ (60/120/144/240Hz)
+// จำนวนภาพต่อรอบ (10 เลข) ต้องมากกว่า 20 = ขยับไม่ถึงครึ่งเลขต่อภาพ ไม่งั้นตาจะเห็นเลขวิ่งย้อน/กระพริบ
+const STRIP_FPS = 60;
+const STRIP_STEPS = 22; // หลักแรกกี่ภาพต่อรอบ (ยิ่งมากยิ่งช้า)
+const STRIP_STEPS_ADD = 2; // หลักถัดไปช้าลงหลักละกี่ภาพ
 
 const MAX_BATCH = 20; // สุ่มทีเดียวได้สูงสุดกี่คน (ต้องตรงกับ MAX_BATCH ใน app/api/spin/route.ts)
 const BATCH_SPIN_MS = 4500; // โหมดสุ่มหลายคน: เครื่องทำงานกี่ ms (นับจากกดเริ่ม) แล้ว "ตู้ม" ออกพร้อมกัน
@@ -2136,8 +2141,9 @@ export default function SpinPage() {
                                   className="pd-strip pd-num3d absolute inset-x-0 top-0 flex flex-col"
                                   style={{
                                     height: `${STRIP.length * 100}%`,
-                                    animationDuration: `${0.3 + i * 0.03}s`,
-                                    animationDelay: `-${i * 0.07}s`,
+                                    animationDuration: `${(STRIP_STEPS + i * STRIP_STEPS_ADD) / STRIP_FPS}s`,
+                                    animationTimingFunction: `steps(${STRIP_STEPS + i * STRIP_STEPS_ADD})`,
+                                    animationDelay: `-${(i * 4) / STRIP_FPS}s`,
                                   }}
                                 >
                                   {STRIP.map((n, k) => (
