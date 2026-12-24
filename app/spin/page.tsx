@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { Prompt } from "next/font/google";
 
 const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600", "700", "800"] });
@@ -62,6 +62,47 @@ const BOLTS = [
 ];
 
 const HIT_MS = 380; // เวลาที่ค้อนกระทบปุ่ม (ต้องตรงกับ keyframes pdHammer ที่ 38%)
+// แอนิเมชันตอนกดเริ่มสุ่ม: สุ่ม 1 แบบทุกรอบ ตัวเลข = น้ำหนัก (ยิ่งมากยิ่งออกบ่อย / 0 = ไม่ใช้แบบนั้น)
+const START_FX = { hammer: 1, caveman: 1, ticket: 1 };
+function pickStartFx(): keyof typeof START_FX {
+  let r = Math.random() * (START_FX.hammer + START_FX.caveman + START_FX.ticket);
+  if ((r -= START_FX.caveman) < 0) return "caveman";
+  if ((r -= START_FX.ticket) < 0) return "ticket";
+  return "hammer";
+}
+
+// ตั๋วลอยจากโหลไปสอดเข้าช่องตู้ (เหมือนใส่แผ่นเกม) เวลานับจากกดเริ่ม
+const TK_RISE_MS = 700; // ลอยพ้นปากโหล
+const TK_FLY_MS = 1650; // บินมาถึงหน้าช่อง
+const TK_ALIGN_MS = 2050; // พลิกนอนเล็งช่องเสร็จ
+const TK_IN_MS = 2750; // เข้าช่องหมดใบ
+const TK_POWER_AT_MS = TK_IN_MS + 100; // ตู้เริ่มเรืองแสง + สั่น
+const TK_CAM_BACK_MS = TK_IN_MS + 200; // กล้องเริ่มถอย + ตู้เริ่มซูมเข้ามุมสุ่มพร้อมกัน (ไม่รอให้สั่นเสร็จ)
+const TK_CAM_MS = 1100; // ถอยจากช่องไปมุมสุ่มใช้เวลาเท่าไร (เคลื่อนรวดเดียว)
+const TK_POWER_MS = 1200; // เรืองแสง + สั่นนานเท่าไร
+const TK_FADE_MS = 1000; // แสงค่อย ๆ จางหลังสั่นเสร็จ (ทับช่วงเริ่มสุ่ม)
+const TK_START_MS = TK_POWER_AT_MS + TK_POWER_MS; // สั่นเสร็จ → เริ่มสุ่ม
+const TK_END_MS = TK_START_MS + 400; // ล้างแอนิเมชันตั๋ว (กล้องถอยเสร็จก่อนหน้านี้แล้ว)
+const TK_ZOOM = 2.3; // กล้องซูมกี่เท่า (1 = ไม่ซูม)
+// สุ่มทีเดียวหลายคน: ตั๋วคลี่เป็นพัดเท่าจำนวนคน แล้วหุบเหลือใบเดียวก่อนสอด (แทรกหลัง TK_FLY_MS ทุกอย่างหลังจากนั้นเลื่อนออกไป)
+const TK_FAN_MAX = 7; // คลี่สูงสุดกี่ใบ
+const TK_FAN_OPEN_MS = 400;
+const TK_FAN_HOLD_MS = 650;
+const TK_FAN_CLOSE_MS = 350;
+const TK_FAN_MS = TK_FAN_OPEN_MS + TK_FAN_HOLD_MS + TK_FAN_CLOSE_MS;
+const fanMs = (n: number) => (n > 1 ? TK_FAN_MS : 0);
+const TK_MIN_VW = 1024; // จอแคบกว่านี้โหลอยู่ใต้ตู้ (มองไม่เห็นพร้อมกัน) = ใช้ค้อนแทน
+
+// คนยุคหินเดินมาจากขวาแล้วกระโดดเอาไม้ตีปุ่ม เวลานับจากกดเริ่ม
+const CAVE_STEP_MS = 375; // เดินโยกซ้าย-ขวา 1 รอบ
+const CAVE_STEPS = 6; // จำนวนรอบที่เดิน
+const CAVE_WALK_MS = CAVE_STEP_MS * CAVE_STEPS; // เดินถึงจุดกระโดด
+const CAVE_JUMP_MS = CAVE_WALK_MS + 180; // ย่อตัวเสร็จ เริ่มกระโดด
+const CAVE_HIT_MS = CAVE_JUMP_MS + 440; // ไม้โดนปุ่ม → เริ่มสุ่ม
+const CAVE_END_MS = 3800; // ร่วงออกนอกจอเสร็จ (ต้องมากกว่า CAVE_HIT_MS + 860)
+const CAVE_ZOOM = 2; // กล้องซูมเข้าหาตัวกี่เท่า (1 = ไม่ซูม)
+const CAVE_HIT_DEG = -15; // มุมแขนตอนไม้โดนปุ่ม (0 = ชี้ซ้ายตรง ๆ / บวก = เงื้อขึ้น)
+
 // เศษปุ่มที่แตกกระจาย (ทิศทาง x/y หน่วย px, หมุน r องศา, ขนาด s px)
 const SHARDS = [
   { x: -150, y: -80, r: -220, s: 26 },
@@ -230,6 +271,288 @@ function Logo({ className, imgClassName }: { className: string; imgClassName: st
   );
 }
 
+// จุดเริ่ม/ปลายของแอนิเมชันคนยุคหิน (px บนจอ) ตำแหน่ง = จุดกลางเท้า
+type CaveShot = { size: number; x0: number; x1: number; x2: number; y1: number; y2: number; yEnd: number };
+function aimCaveman(btn: DOMRect): CaveShot {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const size = Math.min(320, Math.max(150, h * 0.29)); // ความสูงตัว
+  const k = size / 260; // viewBox สูง 260 / เท้าอยู่ที่ (120, 255) / ไหล่ (96, 148) / หัวไม้ห่างไหล่ 110
+  const a = (CAVE_HIT_DEG * Math.PI) / 180;
+  const x2 = btn.left + btn.width / 2 + (120 - 96 + 110 * Math.cos(a)) * k;
+  const y2 = btn.top + btn.height * 0.3 + (255 - 148 + 110 * Math.sin(a)) * k;
+  return { size, x0: w + size * 0.6, x1: Math.min(x2 + size * 1.1, w - size * 0.3), x2, y1: h - 8, y2, yEnd: h + size * 1.4 };
+}
+
+// ตัวช่วยคำนวณเฟรมแอนิเมชัน (กล้อง / ตั๋ว)
+const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
+const part = (t: number, from: number, to: number) => Math.min(1, Math.max(0, (t - from) / (to - from)));
+const ease = (u: number) => u * u * (3 - 2 * u);
+const clamp = (v: number, min: number) => Math.min(0, Math.max(min, v));
+
+type CamFrame = { z: number; x: number; y: number };
+// ขยับทุกชั้นที่มี data-cave-cam พร้อมกัน (ใช้ translate/scale แยกจาก transform จึงไม่ชนกับจอสั่น pd-quake)
+function playCamera(cam: CamFrame[], duration: number) {
+  return Array.from(document.querySelectorAll<HTMLElement>("[data-cave-cam]"), (el) => {
+    const r = el.getBoundingClientRect();
+    const ox = r.left + r.width / 2;
+    const oy = r.top + r.height / 2;
+    // พื้นหลังสูงแค่จอเดียว: กล้องเลื่อนลงต่ำกว่าขอบจอได้ แต่พื้นหลังหยุดที่ขอบ จะได้ไม่เห็นรอยตัด
+    const minY = el.classList.contains("pd-bokeh") ? (z: number) => window.innerHeight * (1 - z) : () => -Infinity;
+    return el.animate(
+      cam.map((f) => ({
+        translate: `${f.x + (f.z - 1) * ox}px ${Math.max(f.y, minY(f.z)) + (f.z - 1) * oy}px`,
+        scale: `${f.z}`,
+      })),
+      { duration },
+    );
+  });
+}
+
+// กล้องซูมติดตามคนยุคหิน: คืนเฟรม { z, x, y } (จุดบนจอ p จะไปอยู่ที่ p * z + เลื่อน) ภาพไม่หลุดขอบจอ
+// ซูมเข้าตอนเริ่มเดิน → ตามตัวไปจนไม้โดนปุ่ม → ถอยกลับมุมเดิม
+function caveCamera(m: CaveShot): CamFrame[] {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const zMax = w < h ? Math.min(CAVE_ZOOM, 1.5) : CAVE_ZOOM;
+  const dt = 1000 / 60;
+  const n = Math.ceil(CAVE_END_MS / dt);
+  let cx = m.x0;
+  let cy = m.y1 - m.size * 0.55;
+  return Array.from({ length: n + 1 }, (_, i) => {
+    const t = i * dt;
+    const jump = part(t, CAVE_JUMP_MS, CAVE_HIT_MS);
+    const footX = t < CAVE_JUMP_MS ? lerp(m.x0, m.x1, part(t, 0, CAVE_WALK_MS)) : lerp(m.x1, m.x2, jump);
+    const footY = lerp(m.y1, m.y2, 1 - (1 - jump) ** 2);
+    const follow = 1 - Math.exp(-dt / 90); // กล้องหน่วงตามตัวเล็กน้อย ให้นุ่ม
+    cx += (footX - m.size * 0.25 - cx) * follow;
+    cy += (footY - m.size * 0.55 - cy) * follow;
+    const z = 1 + (zMax - 1) * ease(part(t, 0, 700)) * (1 - ease(part(t, CAVE_HIT_MS + 110, CAVE_HIT_MS + 860)));
+    return { z, x: clamp(w / 2 - z * cx, w - z * w), y: clamp(h / 2 - z * cy, h - z * h) };
+  });
+}
+
+// คนยุคหินเดินโยกเยกมาจากขวา → ย่อตัวกระโดด → เอาไม้ตีปุ่ม → ร่วงออกไป
+const CavemanSmash = memo(function CavemanSmash({ m }: { m: CaveShot }) {
+  const skin = "#f3b78f";
+  const skinBack = "#e09c73"; // แขน/ขาข้างหลัง
+  const hair = "#4f2a1a";
+  const beard = "#63351f";
+  const vars = {
+    "--x0": `${m.x0}px`,
+    "--x1": `${m.x1}px`,
+    "--x2": `${m.x2}px`,
+    "--x3": `${m.x2 + m.size * 1.2}px`,
+    "--y1": `${m.y1}px`,
+    "--y2": `${m.y2}px`,
+    "--ya": `${m.y2 - m.size * 0.3}px`,
+    "--y3": `${m.yEnd}px`,
+  } as CSSProperties;
+  return (
+    <div aria-hidden data-cave-cam className="pointer-events-none fixed inset-0 z-[44] overflow-hidden" style={vars}>
+      <div className="pd-cv-x">
+        <div className="pd-cv-y">
+          <div className="pd-cv-squash">
+            <div className="pd-cv-waddle">
+              <svg
+                viewBox="0 0 220 260"
+                className="absolute overflow-visible"
+                style={{ width: (m.size * 220) / 260, height: m.size, left: (-m.size * 120) / 260, top: (-m.size * 255) / 260 }}
+              >
+                {/* ลายเส้นแบบแบน: ไม่มีเส้นขอบ ทรงเหลี่ยม สีพื้น */}
+                {/* แขนหลัง */}
+                <path d="M138 138 L156 130 L180 194 C182 204 168 209 163 200 Z" fill={skinBack} />
+                {/* ขา */}
+                <path className="pd-cv-leg-b" d="M130 196 H154 V255 H119 C119 247 125 244 130 243 Z" fill={skinBack} />
+                <path className="pd-cv-leg-a" d="M91 196 H116 V255 H79 C79 247 86 244 91 243 Z" fill={skin} />
+                {/* ตัว + หนังสัตว์พาดไหล่ข้างเดียว */}
+                <path d="M80 138 C80 124 92 118 104 118 H138 C150 118 156 126 157 136 L164 190 H78 Z" fill={skin} />
+                <path d="M78 164 L136 117 L154 121 L171 212 L76 223 Z" fill="#eda53c" />
+                <g fill="#a9652b">
+                  <path d="M138 128 l8 -2 3 6 -5 5 -7 -3 Z" />
+                  <path d="M116 146 l9 -3 5 6 -4 7 -9 -1 Z" />
+                  <path d="M144 152 l8 1 2 7 -7 4 -6 -5 Z" />
+                  <path d="M92 166 l8 -3 5 6 -5 6 -8 -2 Z" />
+                  <path d="M122 172 l9 -2 4 7 -6 6 -8 -4 Z" />
+                  <path d="M150 180 l8 -1 3 7 -6 5 -7 -5 Z" />
+                  <path d="M84 194 l9 -2 4 7 -6 5 -8 -3 Z" />
+                  <path d="M108 199 l8 -3 6 6 -5 6 -9 -2 Z" />
+                  <path d="M136 200 l8 -2 4 6 -5 5 -8 -2 Z" />
+                </g>
+                {/* ผม + หู + หน้า */}
+                <path
+                  d="M70 80 C60 68 66 55 76 54 C73 41 86 32 96 38 C100 26 117 25 123 35 C133 28 147 37 146 49 C157 53 158 67 150 74 C156 84 152 97 142 101 L110 104 Z"
+                  fill={hair}
+                />
+                <path d="M73 66 Q73 58 82 58 H126 Q135 58 135 68 V108 H73 Z" fill={skin} />
+                <circle cx="138" cy="86" r="9" fill={skin} />
+                <circle cx="139" cy="86" r="4" fill={skinBack} />
+                <path d="M69 74 C71 64 79 69 86 62 C94 69 104 62 112 66 C120 62 129 67 134 79 L145 60 L124 40 H88 L72 56 Z" fill={hair} />
+                {/* เคราหนา + ปาก */}
+                <path
+                  d="M72 95 C63 103 65 116 73 120 C72 132 84 139 94 134 C100 144 116 142 120 133 C131 135 139 125 136 115 C143 108 141 95 136 87 C128 87 126 96 118 97 C109 91 101 92 96 95 C90 90 78 90 72 95 Z"
+                  fill={beard}
+                />
+                <path d="M84 112 Q95 105 106 112" fill="none" stroke="#2a130a" strokeWidth="4" strokeLinecap="round" />
+                {/* ตา จมูก คิ้วขมวด */}
+                <circle cx="83" cy="82" r="3.4" fill="#2a130a" />
+                <circle cx="108" cy="82" r="3.4" fill="#2a130a" />
+                <path d="M90 78 H98 L103 95 C103 100 85 100 85 95 Z" fill={skinBack} />
+                <path d="M72 67 L93 74 L92 81 L73 75 Z" fill={hair} />
+                <path d="M99 74 L122 66 L122 74 L100 81 Z" fill={hair} />
+                {/* แขนหน้า (มีลายสักที่ข้อมือ) + กระบองไม้ */}
+                <g className="pd-cv-arm">
+                  <path d="M66 142 V154 L-14 171 C-43 174 -43 122 -14 125 Z" fill="#a8713f" />
+                  <path d="M66 148 V154 L-14 171 C-29 172 -36 160 -36 148 Z" fill="#8a582d" />
+                  <path d="M-20 134 l8 -2 4 6 -6 5 -7 -3 Z M8 139 l7 -1 2 5 -7 3 Z M-6 155 l8 -2 2 6 -8 3 Z" fill="#6b4120" />
+                  <path d="M100 136 C112 138 112 158 100 160 L66 157 V139 Z" fill={skin} />
+                  <rect x="48" y="136" width="21" height="24" rx="8" fill={skin} />
+                  <path d="M73 138.5 V157.5 M79 138 V158" stroke="#2a130a" strokeWidth="2.6" />
+                </g>
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+// ตำแหน่งบนจอของแอนิเมชันตั๋ว: โหล (jx, jy = กองตั๋ว / top = ปากโหล) → ช่องสอด (sx, sy, เอียง rot องศา)
+type TicketShot = { n: number; w: number; w0: number; jx: number; jy: number; top: number; sx: number; sy: number; rot: number };
+// n = จำนวนใบที่คลี่ออก (1 = ไม่คลี่)
+function aimTicket(jar: DOMRect, slotL: DOMRect, slotR: DOMRect, n: number): TicketShot {
+  const dx = slotR.left - slotL.left;
+  const dy = slotR.top - slotL.top;
+  return {
+    n,
+    w: Math.min(260, dx * 0.86), // ความกว้างตั๋วตอนสอด
+    w0: (jar.width * TICKET_W) / 100, // เท่าตั๋วในโหล
+    jx: jar.left + jar.width / 2,
+    jy: jar.top + jar.height * 0.75,
+    top: jar.top,
+    sx: slotL.left + dx / 2,
+    sy: slotL.top + dy / 2,
+    rot: (Math.atan2(dy, dx) * 180) / Math.PI,
+  };
+}
+
+// คำนวณทุกเฟรมของตั๋ว + กล้องที่ตามตั๋ว
+function ticketFrames(m: TicketShot) {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const zMax = w < h ? Math.min(TK_ZOOM, 1.4) : TK_ZOOM;
+  const over = Math.max(0, m.sy + m.w * 0.5 - h); // ช่องอยู่ต่ำกว่าขอบจอ (จอเตี้ย) = ให้กล้องเลื่อนลงไปหาได้
+  const upY = Math.max(m.w * 0.4, m.top - m.w * 0.15); // ลอยพ้นปากโหลมาหยุดตรงนี้
+  const hoverY = m.sy - m.w * 0.4; // ลอยอยู่หน้าช่อง
+  const readyY = m.sy + m.w * 0.27; // นอนราบ ปลายตั๋วจ่อช่อง
+  const goneY = m.sy - m.w * 0.27; // เข้าไปหมดใบ
+  const dt = 1000 / 60;
+  const wait = fanMs(m.n);
+  const n = Math.ceil((TK_END_MS + wait) / dt);
+  const step = Math.min(24, 102 / Math.max(1, m.n - 1)); // มุมห่างระหว่างใบ (7 ใบ = 17 องศา)
+  let cx = m.jx;
+  let cy = m.jy;
+  const cam: CamFrame[] = [];
+  let hold: CamFrame = { z: 1, x: 0, y: 0 }; // มุมกล้องล่าสุดก่อนเริ่มถอย
+  const fly: Keyframe[] = [];
+  const fan: Keyframe[][] = Array.from({ length: m.n }, () => []);
+  for (let i = 0; i <= n; i++) {
+    const real = i * dt;
+    const t = real < TK_FLY_MS ? real : Math.max(TK_FLY_MS, real - wait); // เวลาหยุดเดินระหว่างคลี่พัด
+    const open = ease(part(real, TK_FLY_MS, TK_FLY_MS + TK_FAN_OPEN_MS));
+    const close = ease(part(real, TK_FLY_MS + wait - TK_FAN_CLOSE_MS, TK_FLY_MS + wait));
+    const spread = wait ? open * (1 - close) : 0;
+    fan.forEach((f, j) =>
+      f.push({ transform: `rotate(${(j - (m.n - 1) / 2) * step * spread}deg)`, opacity: j === m.n - 1 || spread > 0 ? 1 : 0 }),
+    );
+    const rise = ease(part(t, 0, TK_RISE_MS));
+    const go = ease(part(t, TK_RISE_MS, TK_FLY_MS));
+    const align = ease(part(t, TK_FLY_MS, TK_ALIGN_MS));
+    // สอดเอง 45% → หยุดนิดนึง → ตู้ดูดเข้าไปที่เหลือ
+    const inU = part(t, TK_ALIGN_MS, TK_IN_MS);
+    const push = 0.45 * ease(part(inU, 0, 0.4)) + 0.55 * ease(part(inU, 0.55, 1));
+    // โค้งแบบ bezier จากปากโหลมาหน้าช่อง
+    const midY = Math.min(upY, hoverY);
+    let x = m.jx;
+    let y = lerp(m.jy, upY, rise);
+    if (t > TK_RISE_MS) {
+      x = lerp(lerp(m.jx, (m.jx + m.sx) / 2, go), lerp((m.jx + m.sx) / 2, m.sx, go), go);
+      y = lerp(lerp(upY, midY, go), lerp(midY, hoverY, go), go);
+    }
+    if (t > TK_FLY_MS) y = lerp(lerp(hoverY, readyY, align), goneY, push);
+    const size = lerp(m.w0 / m.w, 1, 0.45 * rise + 0.55 * go);
+    const tilt = Math.sin(rise * Math.PI) * 10 + Math.sin(go * Math.PI) * -14 + m.rot * align;
+    fly.push({
+      transform: `translate(${x}px, ${y}px) rotate(${tilt}deg) perspective(${m.w * 3.5}px) rotateX(${62 * align}deg) rotateY(${360 * go}deg) scale(${size})`,
+      opacity: inU >= 1 ? 0 : 1,
+    });
+    const k = ease(part(t, 150, 1000));
+    const z = 1 + (zMax - 1) * k;
+    const follow = 1 - Math.exp(-dt / 90);
+    cx += (x - cx) * follow;
+    cy += (y - cy) * follow;
+    if (t < TK_CAM_BACK_MS) {
+      hold = { z, x: clamp(w / 2 - z * cx, w - z * w), y: clamp(h / 2 - z * cy, h - z * (h + over * k)) };
+      cam.push(hold);
+    } else {
+      // ถอยกลับเป็นเส้นตรงจากจุดที่ค้างอยู่ ไม่ตามตั๋วแล้ว = ไม่สะดุดที่ขอบจอ
+      const back = ease(part(t, TK_CAM_BACK_MS, TK_CAM_BACK_MS + TK_CAM_MS));
+      cam.push({ z: lerp(hold.z, 1, back), x: lerp(hold.x, 0, back), y: lerp(hold.y, 0, back) });
+    }
+  }
+  return { cam, fly, fan };
+}
+
+// ตั๋ว LUCKY DRAW 1 ใบ (ไม่ใส่รหัสพนักงาน จะได้ไม่เข้าใจผิดว่าเป็นผู้ถูกรางวัล)
+const TicketInsert = memo(function TicketInsert({ m }: { m: TicketShot }) {
+  // ตัดทุกอย่างที่อยู่เหนือเส้นช่อง (ตั๋วส่วนที่เข้าไปแล้วมองไม่เห็น) เริ่มตัดตอนตั๋วเล็งช่องเสร็จ
+  const slope = Math.tan((m.rot * Math.PI) / 180);
+  const at = (x: number) => `${x}px ${m.sy + (x - m.sx) * slope}px`;
+  const clip = `polygon(${at(-4000)}, ${at(8000)}, 8000px 9000px, -4000px 9000px)`;
+  const box = (m.w * 100) / TICKET_W; // กล่องอ้างอิง cqw ให้ลายตั๋วเหมือนใบในโหล
+  return (
+    <div
+      aria-hidden
+      data-cave-cam
+      className="pointer-events-none fixed inset-0 z-[44]"
+      style={{ "--fan": `${fanMs(m.n)}ms` } as CSSProperties}
+    >
+      <span
+        className="pd-tk-glow"
+        style={{ left: m.sx, top: m.sy, width: m.w * 1.5, height: m.w * 0.5, margin: `${-m.w * 0.25}px 0 0 ${-m.w * 0.75}px`, rotate: `${m.rot}deg` }}
+      />
+      <div className="pd-tk-clip absolute inset-0" style={{ "--clip": clip } as CSSProperties}>
+        <div data-tk-fly className="absolute left-0 top-0 h-0 w-0">
+          {/* ซ้อนกันตามจำนวนใบ แต่ละใบหมุนรอบจุดเดียวกันใต้ตั๋ว = คลี่เหมือนถือไพ่ */}
+          {Array.from({ length: m.n }, (_, i) => (
+            <div
+              key={i}
+              data-tk-card
+              className="pd-tk-card absolute"
+              style={{
+                width: box,
+                left: -m.w / 2,
+                top: (-m.w * 36) / 56 / 2,
+                containerType: "inline-size",
+                transformOrigin: `${m.w / 2}px ${m.w * 1.45}px`,
+              }}
+            >
+              <div
+                className="pd-ticket relative flex flex-col items-center justify-center font-bold leading-none"
+                style={{ width: `${TICKET_W}%`, aspectRatio: "56 / 36", fontSize: "2.5cqw" }}
+              >
+                <span>LUCKY</span>
+                <span>DRAW</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+});
+
 // ค่าสุ่มคงที่ต่อรหัสตั๋ว (ตั๋วแต่ละใบอยู่ตำแหน่งเดิมทุกครั้งที่วาดใหม่)
 function hash(s: string) {
   let h = 2166136261;
@@ -263,6 +586,10 @@ function ticketStyle(code: string, idx: number, n: number) {
 /* ---------- เสียงจากไฟล์ของผู้ใช้ (public/sound) ---------- */
 const SPIN_SRC = "/sound/spin.mp3"; // เสียงตอนสุ่ม (วนลูปจนเลขหลักสุดท้ายหยุด)
 const SMASH_SRC = "/sound/smash.mp3"; // เสียงตอนค้อนกระทบปุ่ม
+const CARDPICK_SRC = "/sound/cardpik.mp3"; // เสียงตอนตั๋วลอยออกจากโหล
+const CARDDROP_SRC = "/sound/carddrop.mp3"; // เสียงตอนตั๋วถูกหยอดเข้าตู้
+const POWER_SRC = "/sound/power.mp3"; // เสียงตอนตู้เรืองแสง + สั่น
+const JUMP_SRC = "/sound/jumping.mp3"; // เสียงตอนคนยุคหินกระโดด
 const NUMBER_SRC = "/sound/number.mp3"; // เสียงตอนเลขหยุดทีละหลัก
 const VICTORY_SRC = "/sound/victory.mp3"; // เสียงตอนสุ่มครบทุกหลักแล้ว (ประกาศผู้ถูกรางวัล)
 const AFTERSPIN_SRC = "/sound/afterspin.mp3"; // เสียงเพิ่มเติมตอนผลสุ่มออก (เล่นพร้อมเสียงประกาศผู้ถูกรางวัล)
@@ -318,6 +645,27 @@ function playSmash() {
     /* ยังโหลดไม่เสร็จ เล่นจากต้นอยู่แล้ว */
   }
   void smashAudio.play().catch(() => {});
+}
+
+let cardAudio: { pick: HTMLAudioElement; drop: HTMLAudioElement; power: HTMLAudioElement; jump: HTMLAudioElement } | null = null;
+function prepareCard() {
+  if (typeof window === "undefined" || cardAudio) return;
+  cardAudio = { pick: new Audio(CARDPICK_SRC), drop: new Audio(CARDDROP_SRC), power: new Audio(POWER_SRC), jump: new Audio(JUMP_SRC) };
+  cardAudio.pick.preload = "auto";
+  cardAudio.drop.preload = "auto";
+  cardAudio.power.preload = "auto";
+  cardAudio.jump.preload = "auto";
+}
+function playCard(which: "pick" | "drop" | "power" | "jump") {
+  prepareCard();
+  const a = cardAudio?.[which];
+  if (!a) return;
+  try {
+    a.currentTime = 0;
+  } catch {
+    /* ยังโหลดไม่เสร็จ เล่นจากต้นอยู่แล้ว */
+  }
+  void a.play().catch(() => {});
 }
 
 let victoryAudio: HTMLAudioElement | null = null;
@@ -441,6 +789,19 @@ const sfx = {
   swing() {
     noise(0.38, { vol: 0.16, freq: 400, sweepTo: 3200 });
   },
+  // คนยุคหิน: เสียงเท้าตึง ๆ ตอนเดิน (ตอนกระโดดใช้ไฟล์เสียง playCard)
+  caveman() {
+    for (let t = CAVE_STEP_MS / 2; t <= CAVE_WALK_MS; t += CAVE_STEP_MS / 2) {
+      tone(110, 0.13, { type: "sine", vol: 0.32, at: t / 1000, to: 45 });
+    }
+  },
+  // ตั๋ว: เสียงแหวกอากาศตอนบิน + คลี่/หุบพัด (ตอนออกจากโหลและตอนหยอดเข้าตู้ใช้ไฟล์เสียง playCard)
+  ticket(n: number) {
+    noise(0.8, { vol: 0.12, at: TK_RISE_MS / 1000, freq: 500, sweepTo: 2600 });
+    if (n < 2) return;
+    for (let i = 0; i < n; i++) noise(0.05, { vol: 0.2, at: (TK_FLY_MS + (i * TK_FAN_OPEN_MS) / n) / 1000, freq: 2600 + i * 350 }); // พรึ่บทีละใบ
+    noise(0.28, { vol: 0.16, at: (TK_FLY_MS + TK_FAN_MS - TK_FAN_CLOSE_MS) / 1000, freq: 3600, sweepTo: 900 }); // หุบ
+  },
   // เสียงตู้มตอนผลออก
   hit() {
     tone(180, 0.38, { type: "sine", vol: 0.55, to: 35 });
@@ -451,11 +812,6 @@ const sfx = {
   // การ์ดเลื่อนลอยไปรายชื่อ
   whoosh() {
     noise(0.6, { vol: 0.14, freq: 2500, sweepTo: 300 });
-  },
-  // ไฟรั่ว: level ยิ่งสูงยิ่งดัง (หลักท้าย ๆ แรงกว่าหลักแรก)
-  zap(level: number) {
-    noise(0.22, { vol: 0.08 + level * 0.025, freq: 6500, sweepTo: 900 });
-    tone(140 + level * 30, 0.18, { type: "sawtooth", vol: 0.05 + level * 0.015, to: 60 });
   },
   // แถวเด้งเข้ารายชื่อ
   pop() {
@@ -486,9 +842,14 @@ export default function SpinPage() {
   const [shake, setShake] = useState(false); // จอสั่นตอนผลออก
   const [winnerClosing, setWinnerClosing] = useState(false); // กำลังเล่นแอนิเมชันเลื่อนการ์ดผู้ถูกรางวัลลง
   const [hammer, setHammer] = useState(false);
+  const [caveman, setCaveman] = useState<CaveShot | null>(null); // กำลังเล่นแอนิเมชันคนยุคหิน
+  const [ticketFx, setTicketFx] = useState<TicketShot | null>(null); // กำลังเล่นแอนิเมชันตั๋วสอดเข้าตู้
+  const [power, setPower] = useState(false); // ตู้รับตั๋วแล้ว กำลังเรืองแสง + สั่น
+  const [glow, setGlow] = useState(false); // แสงของตู้ (อยู่นานกว่าการสั่น เพราะค่อย ๆ จาง)
+  const [softStart, setSoftStart] = useState(false); // รอบนี้เริ่มด้วยตั๋ว = ปุ่มไม่หัก
   const [quake, setQuake] = useState(false);
   const [zoom, setZoom] = useState(false); // ซูมเข้าหาตัวเลขตอนสุ่ม (ฉากมืดผูกกับค่านี้ด้วย)
-  const [zoomT, setZoomT] = useState({ x: 0, y: 0, ox: 50, oy: 36 }); // ตำแหน่งเลื่อนตัวเลขเข้ากลางจอ + จุดซูม
+  const [zoomT, setZoomT] = useState({ x: 0, y: 0, ox: "50%", oy: "36%" }); // ตำแหน่งเลื่อนตัวเลขเข้ากลางจอ + จุดซูม
   const [batch, setBatch] = useState(1); // สุ่มทีเดียวกี่คน (ตั้งค่าที่ปุ่มเฟืองข้างปุ่มเริ่มสุ่ม)
   const [showSettings, setShowSettings] = useState(false);
   const [batchWin, setBatchWin] = useState<Winner[]>([]); // ผู้ถูกรางวัลรอบล่าสุด (หลายคนถ้าตั้งค่าไว้)
@@ -501,6 +862,11 @@ export default function SpinPage() {
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const canvasRef = useRef<HTMLCanvasElement>(null); // แคนวาสเดียว วาดทั้งพลุและกระดาษทอง
   const winRef = useRef<HTMLDivElement>(null); // หน้าต่างตัวเลข
+  const btnRef = useRef<HTMLDivElement>(null); // กล่องปุ่มเริ่มสุ่ม (เป้าของคนยุคหิน)
+  const jarRef = useRef<HTMLDivElement>(null); // โหลตั๋ว (จุดที่ตั๋วลอยออกมา)
+  const slotLRef = useRef<HTMLSpanElement>(null); // ปลายซ้าย/ขวาของช่องสอดตั๋ว (วัดตำแหน่ง + มุมเอียงของตู้)
+  const slotRRef = useRef<HTMLSpanElement>(null);
+  const camHomeRef = useRef<{ x: number; y: number } | null>(null); // กลางช่องตัวเลขก่อนกล้องคนยุคหิน/ตั๋วซูม (null = กล้องอยู่มุมปกติ)
   const rowRef = useRef<HTMLDivElement>(null); // กล่องตู้ทั้งตัว (ใช้คำนวณซูม)
   const fwRaf = useRef(0);
   const winnerCardRef = useRef<HTMLElement>(null); // การ์ดทองลอยประกาศผู้ถูกรางวัล
@@ -655,6 +1021,7 @@ export default function SpinPage() {
     prepareSpin();
     prepareVictory();
     prepareAfterSpin();
+    prepareCard();
     const n = new Audio(NUMBER_SRC);
     n.preload = "auto";
   }, []);
@@ -1003,7 +1370,27 @@ export default function SpinPage() {
     );
   }
 
-  async function spin() {
+  // วัดตำแหน่งตัวเลขก่อนซูม แล้วคืนระยะเลื่อนให้ตัวเลขมาอยู่กลางจอ
+  function aimZoom() {
+    const wEl = winRef.current;
+    const rEl = rowRef.current;
+    if (!wEl || !rEl) return null;
+    const a = wEl.getBoundingClientRect();
+    const b = rEl.getBoundingClientRect();
+    const cx = a.left + a.width / 2;
+    const cy = a.top + a.height / 2;
+    const home = camHomeRef.current ?? { x: cx, y: cy }; // กล้องคนยุคหินยังซูมอยู่ = ใช้ตำแหน่งที่วัดไว้ก่อนซูม
+    return {
+      x: window.innerWidth / 2 - home.x,
+      y: window.innerHeight * ZOOM_CENTER_Y - home.y,
+      // เป็น px ไม่ใช่ % เพราะตู้เตี้ยลงตอนเริ่มสุ่ม จุดซูมจะได้ไม่เลื่อน
+      ox: `${((cx - b.left) / b.width) * rEl.offsetWidth}px`,
+      oy: `${((cy - b.top) / b.height) * rEl.offsetHeight}px`,
+    };
+  }
+
+  // aimed = ซูมเข้ามุมสุ่มไว้ก่อนแล้ว (รอบตั๋ว) ไม่ต้องวัดใหม่
+  async function spin(aimed = false) {
     if (spinning || total === 0) return;
     timersRef.current.forEach(clearTimeout);
     timersRef.current = [];
@@ -1024,20 +1411,9 @@ export default function SpinPage() {
     seqRef.current += 1;
     setSpinning(true);
     playSpin(); // เสียงสุ่ม (spin.mp3) วนลูป
-    // วัดตำแหน่งตัวเลขก่อนซูม แล้วเลื่อนให้ตัวเลขมาอยู่กลางจอ
-    const wEl = winRef.current;
-    const rEl = rowRef.current;
-    if (wEl && rEl) {
-      const a = wEl.getBoundingClientRect();
-      const b = rEl.getBoundingClientRect();
-      const cx = a.left + a.width / 2;
-      const cy = a.top + a.height / 2;
-      setZoomT({
-        x: window.innerWidth / 2 - cx,
-        y: window.innerHeight * ZOOM_CENTER_Y - cy,
-        ox: ((cx - b.left) / b.width) * 100,
-        oy: ((cy - b.top) / b.height) * 100,
-      });
+    if (!aimed) {
+      const aim = aimZoom();
+      if (aim) setZoomT(aim);
     }
     setZoom(true);
     setHeat(0);
@@ -1088,14 +1464,12 @@ export default function SpinPage() {
       [0.55, 0.7, 0.82, 0.92].forEach((f, k) => {
         timersRef.current.push(
           setTimeout(() => {
-            sfx.zap(k + 2);
             kickMachine(k + 2);
           }, left * f),
         );
       });
       timersRef.current.push(
         setTimeout(() => {
-          sfx.zap(EMP_LEN);
           playNumber();
           kickMachine(EMP_LEN); // สั่นแวบเดียวตอนตู้ม
           setDigits(Array(EMP_LEN).fill("x")); // หลายคน: ไม่โชว์รหัสคนใดคนหนึ่ง
@@ -1113,7 +1487,6 @@ export default function SpinPage() {
           () => {
             playNumber(); // เสียงเลขหยุด (number.mp3) ทุกหลัก
             kickMachine(i + 1); // หลักที่หยุดยิ่งหลังยิ่งสั่นแรงขึ้น (สั่นแวบเดียว) + ไฟรั่ว
-            sfx.zap(i + 1);
             setDigits((prev) => {
               const n = [...prev];
               n[i] = shownCode[i] ?? "x"; // ช่องที่ไม่มีเลข (รหัสสั้นกว่า 7 หลัก) = x
@@ -1132,9 +1505,30 @@ export default function SpinPage() {
     }
   }
 
-  // กดเริ่มสุ่ม: ค้อนทุบปุ่ม → จอสั่น + ปุ่มหักเป็น 2 ท่อน → เริ่มสุ่ม (ปุ่มกลับเป็นปกติเมื่อสุ่มเสร็จ)
+  // กล้องซูมติดตามคนยุคหิน
+  useLayoutEffect(() => {
+    if (!caveman) return;
+    const anims = playCamera(caveCamera(caveman), CAVE_END_MS);
+    return () => anims.forEach((a) => a.cancel());
+  }, [caveman]);
+
+  // ตั๋วลอย + กล้องซูมติดตามตั๋ว
+  useLayoutEffect(() => {
+    if (!ticketFx) return;
+    const { cam, fly, fan } = ticketFrames(ticketFx);
+    const duration = TK_END_MS + fanMs(ticketFx.n);
+    const anims = playCamera(cam, duration);
+    const el = document.querySelector<HTMLElement>("[data-tk-fly]");
+    if (el) anims.push(el.animate(fly, { duration, fill: "both" }));
+    document.querySelectorAll<HTMLElement>("[data-tk-card]").forEach((card, i) => {
+      if (fan[i]) anims.push(card.animate(fan[i], { duration, fill: "both" }));
+    });
+    return () => anims.forEach((a) => a.cancel());
+  }, [ticketFx]);
+
+  // กดเริ่มสุ่ม: สุ่มว่าจะเป็นค้อนทุบ คนยุคหินตีปุ่ม หรือตั๋วสอดเข้าตู้ (START_FX) → ค้อน/คนยุคหิน: จอสั่น + ปุ่มหักเป็น 2 ท่อน → เริ่มสุ่ม (ปุ่มกลับเป็นปกติเมื่อสุ่มเสร็จ)
   function pressSpin() {
-    if (spinning || hammer || total === 0) return;
+    if (spinning || hammer || caveman || ticketFx || total === 0) return;
     fxRef.current.forEach(clearTimeout);
     clearFx(); // กดปุ๊บ พลุ/กระดาษทองรอบก่อนหายทันที (ไม่รอค้อนทุบเสร็จ)
     stopVictory();
@@ -1142,7 +1536,74 @@ export default function SpinPage() {
     prepareSpin(); // เตรียมไฟล์เสียงตอนผู้ใช้กด (ผ่านนโยบาย autoplay ของเบราว์เซอร์)
     prepareVictory();
     prepareAfterSpin();
-    sfx.swing(); // สร้าง/ปลุก AudioContext ตอนผู้ใช้กด + เสียงค้อนเหวี่ยง
+    ac(); // สร้าง/ปลุก AudioContext ตอนผู้ใช้กด
+    // มีการ์ดผู้ถูกรางวัลบังปุ่มอยู่ หรือผู้ใช้ตั้งค่าลดการเคลื่อนไหว = ใช้ค้อน
+    const btn = btnRef.current;
+    const calm = !!winner || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const fx = calm ? "hammer" : pickStartFx();
+    const wr = winRef.current?.getBoundingClientRect();
+    const home = wr ? { x: wr.left + wr.width / 2, y: wr.top + wr.height / 2 } : null;
+    const jar = jarRef.current;
+    const slotL = slotLRef.current;
+    const slotR = slotRRef.current;
+    setSoftStart(false);
+    setPower(false);
+    setGlow(false);
+    if (fx === "ticket" && jar && slotL && slotR && window.innerWidth >= TK_MIN_VW) {
+      camHomeRef.current = home;
+      setShowSettings(false);
+      setSoftStart(true);
+      const aim = aimZoom(); // วัดตอนกล้องยังไม่ขยับ
+      const n = Math.max(1, Math.min(batch, total, TK_FAN_MAX)); // คลี่ตั๋วเท่าจำนวนคนที่จะสุ่มรอบนี้
+      setTicketFx(aimTicket(jar.getBoundingClientRect(), slotL.getBoundingClientRect(), slotR.getBoundingClientRect(), n));
+      sfx.ticket(n);
+      fxRef.current = [
+        setTimeout(() => playCard("pick"), 150), // ตั๋วลอยออกจากโหล (cardpik.mp3)
+        setTimeout(() => playCard("drop"), TK_ALIGN_MS + fanMs(n)), // ตั๋วเริ่มสอดเข้าช่อง (carddrop.mp3)
+        setTimeout(() => {
+          setPower(true);
+          setGlow(true);
+          playCard("power"); // power.mp3
+        }, TK_POWER_AT_MS + fanMs(n)),
+        setTimeout(() => {
+          if (!aim) return;
+          setZoomT(aim);
+          setZoom(true);
+        }, TK_CAM_BACK_MS + fanMs(n)),
+        setTimeout(() => {
+          setPower(false);
+          spin(!!aim);
+        }, TK_START_MS + fanMs(n)),
+        setTimeout(() => setGlow(false), TK_START_MS + TK_FADE_MS + fanMs(n)),
+        setTimeout(() => {
+          setTicketFx(null);
+          camHomeRef.current = null;
+        }, TK_END_MS + fanMs(n)),
+      ];
+      return;
+    }
+    if (btn && fx === "caveman") {
+      camHomeRef.current = home;
+      setShowSettings(false);
+      setCaveman(aimCaveman(btn.getBoundingClientRect()));
+      sfx.caveman();
+      fxRef.current = [
+        setTimeout(() => playCard("jump"), CAVE_JUMP_MS), // กระโดด (jumping.mp3)
+        setTimeout(() => sfx.swing(), CAVE_HIT_MS - 200), // เสียงแหวกอากาศ
+        setTimeout(() => {
+          playSmash();
+          setQuake(true);
+          spin();
+        }, CAVE_HIT_MS),
+        setTimeout(() => setQuake(false), CAVE_HIT_MS + 860),
+        setTimeout(() => {
+          setCaveman(null);
+          camHomeRef.current = null;
+        }, CAVE_END_MS),
+      ];
+      return;
+    }
+    sfx.swing(); // เสียงค้อนเหวี่ยง
     setHammer(true);
     fxRef.current = [
       setTimeout(() => {
@@ -1171,7 +1632,7 @@ export default function SpinPage() {
         if (isTyping(e.target as HTMLElement | null)) return;
         e.preventDefault();
         if (showSettings) setShowSettings(false);
-        else if (!spinning && !hammer && !winner) setShowSettings(true);
+        else if (!spinning && !hammer && !caveman && !ticketFx && !winner) setShowSettings(true);
         return;
       }
       // ลูกศรขึ้น/ลง ตอนเปิดหน้าตั้งค่า = เพิ่ม/ลดจำนวนคน (กดค้างได้)
@@ -1687,6 +2148,96 @@ export default function SpinPage() {
         }
         .pd-hammer-head::before { left: 6px; }
         .pd-hammer-head::after { right: 6px; }
+        /* ===== ตู้รับตั๋วแล้ว: สว่างทั้งตู้ + สั่นแรงขึ้นเรื่อย ๆ ก่อนเริ่มสุ่ม ===== */
+        @keyframes pdPowerShake {
+          0%, 100% { transform: none; }
+          ${Array.from({ length: 23 }, (_, i) => {
+            const a = i < 16 ? 1.5 + (i / 16) * 6.5 : 8 * (1 - (i - 16) / 7); // ระยะสั่น px (แรงขึ้น แล้วผ่อนลงก่อนจบ)
+            const side = i % 2 ? 1 : -1;
+            return `${((i + 1) * 100) / 24}% { transform: translate(${side * a}px, ${(i % 3) - 1}px) rotate(${side * a * 0.07}deg); }`;
+          }).join("\n          ")}
+        }
+        /* contrast ต่ำ + brightness สูง = ส่วนมืดของตู้สว่างขึ้นด้วย ไม่ใช่แค่ส่วนที่เป็นสี */
+        @keyframes pdPowerGlow {
+          0%, 100% { filter: contrast(1) brightness(1) sepia(0) saturate(1); }
+          14% { filter: contrast(0.72) brightness(1.65) sepia(0.35) saturate(1.7); }
+          25% { filter: contrast(0.88) brightness(1.25) sepia(0.15) saturate(1.3); }
+          50% { filter: contrast(0.6) brightness(2.1) sepia(0.45) saturate(1.9); }
+        }
+        .pd-power { animation: pdPowerShake ${TK_POWER_MS}ms linear both; will-change: transform; }
+        .pd-power-glow { animation: pdPowerGlow ${TK_POWER_MS + TK_FADE_MS}ms ease-in-out both; }
+        /* ===== ตั๋วลอยจากโหลไปสอดเข้าช่องตู้ ===== */
+        .pd-tk-slot {
+          background: #ffc83d;
+          box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.5), 0 3px 0 #b27d00;
+        }
+        @keyframes pdTkClip { from, to { clip-path: var(--clip); } }
+        .pd-tk-clip { animation: pdTkClip ${TK_END_MS - TK_ALIGN_MS}ms linear calc(${TK_ALIGN_MS}ms + var(--fan)) forwards; }
+        .pd-tk-card { filter: drop-shadow(-2px 1px 2px rgba(40, 0, 5, 0.65)); }
+        @keyframes pdTkGlow {
+          0% { opacity: 0; transform: scale(0.5); }
+          30% { opacity: 1; transform: scale(1.05); }
+          100% { opacity: 0; transform: scale(1.35); }
+        }
+        .pd-tk-glow {
+          position: absolute;
+          opacity: 0;
+          border-radius: 50%;
+          background: radial-gradient(closest-side, rgba(255, 246, 190, 0.95), rgba(255, 200, 61, 0.55) 45%, transparent);
+          animation: pdTkGlow 0.7s ease-out calc(${TK_IN_MS - 60}ms + var(--fan)) both;
+        }
+        @keyframes pdLidOpen {
+          0%, 100% { transform: none; }
+          12%, 45% { transform: translate(46%, -14px) rotate(24deg); }
+          62% { transform: none; }
+        }
+        .pd-lid-open { transform-origin: 100% 100%; animation: pdLidOpen 2s ease-in-out both; }
+        /* ===== คนยุคหินเดินมาตีปุ่ม (จุดอ้างอิง = กลางเท้า) ===== */
+        @keyframes pdCvX {
+          0% { transform: translateX(var(--x0)); }
+          ${((CAVE_WALK_MS) / CAVE_END_MS * 100).toFixed(2)}%, ${((CAVE_JUMP_MS) / CAVE_END_MS * 100).toFixed(2)}% { transform: translateX(var(--x1)); }
+          ${((CAVE_HIT_MS) / CAVE_END_MS * 100).toFixed(2)}%, ${((CAVE_HIT_MS + 110) / CAVE_END_MS * 100).toFixed(2)}% { transform: translateX(var(--x2)); }
+          100% { transform: translateX(var(--x3)); }
+        }
+        @keyframes pdCvY {
+          0%, ${((CAVE_JUMP_MS) / CAVE_END_MS * 100).toFixed(2)}% { transform: translateY(var(--y1)); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+          ${((CAVE_HIT_MS - 130) / CAVE_END_MS * 100).toFixed(2)}% { transform: translateY(var(--ya)); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.6); }
+          ${((CAVE_HIT_MS) / CAVE_END_MS * 100).toFixed(2)}%, ${((CAVE_HIT_MS + 110) / CAVE_END_MS * 100).toFixed(2)}% { transform: translateY(var(--y2)); animation-timing-function: cubic-bezier(0.4, -0.5, 0.8, 0.6); }
+          100% { transform: translateY(var(--y3)); }
+        }
+        @keyframes pdCvSquash {
+          0%, ${((CAVE_WALK_MS) / CAVE_END_MS * 100).toFixed(2)}% { transform: scale(1, 1) rotate(0deg); }
+          ${((CAVE_JUMP_MS - 40) / CAVE_END_MS * 100).toFixed(2)}% { transform: scale(1.12, 0.8) rotate(0deg); }
+          ${((CAVE_JUMP_MS + 120) / CAVE_END_MS * 100).toFixed(2)}% { transform: scale(0.93, 1.1) rotate(8deg); }
+          ${((CAVE_HIT_MS) / CAVE_END_MS * 100).toFixed(2)}% { transform: scale(1, 1) rotate(0deg); }
+          ${((CAVE_HIT_MS + 110) / CAVE_END_MS * 100).toFixed(2)}% { transform: scale(1, 1) rotate(0deg); }
+          100% { transform: scale(1, 1) rotate(70deg); }
+        }
+        @keyframes pdCvArm {
+          0%, ${((CAVE_WALK_MS) / CAVE_END_MS * 100).toFixed(2)}% { transform: rotate(72deg); }
+          ${((CAVE_JUMP_MS) / CAVE_END_MS * 100).toFixed(2)}% { transform: rotate(110deg); }
+          ${((CAVE_HIT_MS - 140) / CAVE_END_MS * 100).toFixed(2)}% { transform: rotate(135deg); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.5); }
+          ${((CAVE_HIT_MS) / CAVE_END_MS * 100).toFixed(2)}%, ${((CAVE_HIT_MS + 110) / CAVE_END_MS * 100).toFixed(2)}% { transform: rotate(${CAVE_HIT_DEG}deg); }
+          100% { transform: rotate(60deg); }
+        }
+        @keyframes pdCvWaddle {
+          0%, 50%, 100% { transform: translateY(0) rotate(0deg); }
+          25% { transform: translateY(-9px) rotate(-11deg); }
+          75% { transform: translateY(-9px) rotate(11deg); }
+        }
+        @keyframes pdCvLeg {
+          0%, 50%, 100% { transform: rotate(0deg); }
+          25% { transform: rotate(30deg); }
+          75% { transform: rotate(-24deg); }
+        }
+        .pd-cv-x, .pd-cv-y, .pd-cv-squash, .pd-cv-waddle { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+        .pd-cv-x { will-change: transform; animation: pdCvX ${CAVE_END_MS}ms linear both; }
+        .pd-cv-y { will-change: transform; animation: pdCvY ${CAVE_END_MS}ms linear both; }
+        .pd-cv-squash { animation: pdCvSquash ${CAVE_END_MS}ms ease-in-out both; }
+        .pd-cv-waddle { animation: pdCvWaddle ${CAVE_STEP_MS}ms ease-in-out ${CAVE_STEPS}; }
+        .pd-cv-arm { transform-origin: 96px 148px; animation: pdCvArm ${CAVE_END_MS}ms ease-in-out both; }
+        .pd-cv-leg-a { transform-origin: 104px 200px; animation: pdCvLeg ${CAVE_STEP_MS}ms ease-in-out ${CAVE_STEPS}; }
+        .pd-cv-leg-b { transform-origin: 138px 200px; animation: pdCvLeg ${CAVE_STEP_MS}ms ease-in-out ${CAVE_STEPS} reverse; }
         .pd-flash {
           position: absolute;
           left: 50%;
@@ -1982,7 +2533,7 @@ export default function SpinPage() {
       `}</style>
 
       {/* ===== พื้นหลังเบลอ ไฟร้านอาหารด้านหลัง ===== */}
-      <div aria-hidden className="pd-bokeh">
+      <div aria-hidden data-cave-cam className="pd-bokeh">
         {BOKEH.map((b, i) => (
           <span
             key={i}
@@ -2009,6 +2560,9 @@ export default function SpinPage() {
         <div className="pd-stage-dim" />
       </div>
 
+      {caveman && <CavemanSmash m={caveman} />}
+      {ticketFx && <TicketInsert m={ticketFx} />}
+
       {goldFlash && <div aria-hidden className={`pd-wash ${winnerClosing ? "pd-wash-out" : ""}`} />}
 
       {/* แสงวาบ + วงคลื่นระเบิดตอนผลออก (เล่นครั้งเดียวตอนขึ้น) */}
@@ -2022,6 +2576,7 @@ export default function SpinPage() {
       <canvas ref={canvasRef} aria-hidden className="pointer-events-none fixed inset-0 z-50 h-full w-full" />
 
       <main
+        data-cave-cam
         className={`relative z-10 mx-auto flex w-full max-w-[1800px] flex-1 flex-col px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-5 lg:min-h-0 lg:pb-4 ${
           quake ? "pd-quake" : shake ? "pd-quake-win" : ""
         }`}
@@ -2039,15 +2594,17 @@ export default function SpinPage() {
                     <div className="pd-noscroll relative z-40 flex min-w-0 flex-col pb-10 pl-16 pt-10 sm:pl-16 sm:pt-16 lg:min-h-0 lg:overflow-visible lg:pb-16 lg:pl-28 lg:pr-2 lg:pt-24">
             <div
               ref={rowRef}
-              className="mx-auto flex w-full max-w-[58rem] items-center justify-center md:pr-1"
+              className={`mx-auto flex w-full max-w-[58rem] items-center justify-center md:pr-1 ${glow ? "pd-power-glow" : ""}`}
               style={{
                 transform: zoom
                   ? `translate(${zoomT.x}px, ${zoomT.y}px) perspective(1300px) rotateY(10deg) scale(1.45)`
                   : "translate(0px, 0px) perspective(1300px) rotateY(17deg) scale(1)",
-                transformOrigin: `${zoomT.ox}% ${zoomT.oy}%`,
+                transformOrigin: `${zoomT.ox} ${zoomT.oy}`,
                 // ซูมเข้าด้วยความเร็วเดิม / ซูมกลับตำแหน่งเดิมช้าและนุ่มนวล (ease-in-out)
                 transition: zoom
-                  ? `transform ${ZOOM_IN_MS}ms cubic-bezier(0.22, 0.8, 0.24, 1)`
+                  ? softStart
+                    ? `transform ${TK_CAM_MS}ms cubic-bezier(0.333, 0, 0.667, 1)` // เส้นโค้งเดียวกับ ease() ของกล้อง = เคลื่อนรวดเดียว
+                    : `transform ${ZOOM_IN_MS}ms cubic-bezier(0.22, 0.8, 0.24, 1)`
                   : `transform ${ZOOM_OUT_MS}ms cubic-bezier(0.45, 0.05, 0.25, 1)`,
                 willChange: "transform",
               }}
@@ -2056,7 +2613,7 @@ export default function SpinPage() {
                 aria-label="ตู้สุ่มรหัสพนักงาน"
                 className={`relative min-w-0 flex-1 ${kick > 0 && (spinning || zapOn) ? (kick % 2 ? "pd-kick-a" : "pd-kick-b") : spinning ? "pd-rumble" : ""} ${
                   winner && !spinning ? "pd-jackpot" : ""
-                }`}
+                } ${power ? "pd-power" : ""}`}
                 style={
                   spinning || zapOn
                     ? ({
@@ -2191,8 +2748,8 @@ export default function SpinPage() {
                     </div>
                   </div>
 
-                  {/* ไฟกลมใต้หน้าต่าง */}
-                  <div aria-hidden className="flex justify-center gap-3 sm:gap-4">
+                  {/* ไฟกลมใต้หน้าต่าง + ช่องสอดตั๋วฝั่งขวา */}
+                  <div aria-hidden className="relative flex justify-center gap-3 sm:gap-4">
                     {["#35d6e0", "#ffe27a", "#7dff6b", "#ff7ad9", "#35d6e0"].map((c, i) => (
                       <span
                         key={i}
@@ -2202,6 +2759,13 @@ export default function SpinPage() {
                         style={{ background: c, animationDelay: i % 2 ? "0s" : "-0.6s" }}
                       />
                     ))}
+                    <div className="pd-tk-slot absolute left-[calc(50%+4.75rem)] right-1 top-1/2 ml-auto max-w-[12rem] -translate-y-1/2 rounded-full p-1 sm:left-[calc(50%+6rem)] sm:right-2">
+                      <div className="relative h-1.5 rounded-full bg-[#12030a] sm:h-2">
+                        {/* ปลายช่อง (ใช้วัดตำแหน่งตอนตั๋วสอดเข้า) */}
+                        <span ref={slotLRef} className="absolute left-0 top-1/2 h-0 w-0" />
+                        <span ref={slotRRef} className="absolute left-full top-1/2 h-0 w-0" />
+                      </div>
+                    </div>
                   </div>
 
                   {/* แผงปุ่มควบคุม */}
@@ -2227,20 +2791,20 @@ export default function SpinPage() {
                           <span className="text-[10px] font-bold tracking-widest text-[#8f0f1a]">ใบ</span>
                         </div>
 
-                        <div className="relative min-w-[9rem] max-w-[15rem] flex-1">
+                        <div ref={btnRef} className="relative min-w-[9rem] max-w-[15rem] flex-1">
                           <button
                             type="button"
                             onClick={pressSpin}
                             disabled={spinning || total === 0}
                             className={`pd-btn-red relative min-h-14 w-full overflow-hidden rounded-2xl text-lg font-extrabold disabled:cursor-not-allowed sm:min-h-16 sm:text-xl ${
-                              spinning ? "opacity-0" : ""
+                              spinning && !softStart ? "opacity-0" : ""
                             }`}
                           >
                             {btnLabel}
                           </button>
 
                           {/* ปุ่มหักเป็น 2 ท่อน (แสดงระหว่างสุ่ม พอสุ่มเสร็จกลับเป็นปุ่มปกติ) */}
-                          {spinning && (
+                          {spinning && !softStart && (
                             <div aria-hidden className="pointer-events-none absolute inset-0">
                               <div className="pd-half-wrap pd-half-l">
                                 <div className="pd-half-face text-lg font-extrabold sm:text-xl">{btnLabel}</div>
@@ -2292,7 +2856,7 @@ export default function SpinPage() {
                           <button
                             type="button"
                             onClick={() => setShowSettings((v) => !v)}
-                            disabled={spinning || hammer}
+                            disabled={spinning || hammer || !!caveman || !!ticketFx}
                             aria-label="ตั้งค่าจำนวนผู้ถูกรางวัลต่อการสุ่ม"
                             aria-expanded={showSettings}
                             className="pd-gold relative flex h-12 w-12 items-center justify-center rounded-full text-[#8f0f1a] transition active:scale-90 disabled:cursor-not-allowed disabled:opacity-50 sm:h-14 sm:w-14"
@@ -2478,9 +3042,10 @@ export default function SpinPage() {
             />
             {/* ===== โหลตั๋ว ===== */}
             <section aria-label="โหลตั๋ว Lucky Draw" className="flex flex-none flex-col items-center">
-              <div className="pd-gold h-4 w-40 rounded-t-xl sm:w-52" />
+              <div className={`pd-gold h-4 w-40 rounded-t-xl sm:w-52 ${ticketFx ? "pd-lid-open" : ""}`} />
               <div className="relative w-full max-w-lg">
                 <div
+                  ref={jarRef}
                   className="pd-jar relative h-64 w-full overflow-hidden rounded-b-[3rem] rounded-t-2xl border-4 border-white/30 lg:h-[36vh] lg:min-h-[15rem]"
                   style={{ containerType: "inline-size" }}
                 >
