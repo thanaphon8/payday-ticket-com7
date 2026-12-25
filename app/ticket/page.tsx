@@ -772,8 +772,6 @@ export default function TicketScanPage() {
 
   const [result, setResult] = useState<ScanResult | null>(null);
   const [busy, setBusy] = useState(false);
-  const [undoBusy, setUndoBusy] = useState(false); // กำลังคืนตั๋ว / คืนเงินสด
-  const [undoErr, setUndoErr] = useState(""); // ข้อผิดพลาดตอนคืนตั๋ว (แสดงในหน้าผล)
   const [note, setNote] = useState("");
   const [camOn, setCamOn] = useState(true); // ปุ่มเปิด/ปิดกล้อง
   const [camKey, setCamKey] = useState(0); // เพิ่มค่าเพื่อรีสตาร์ทกล้อง (กล้องหลุด/ค้าง/กลับมาจากพื้นหลัง)
@@ -936,7 +934,6 @@ export default function TicketScanPage() {
   const dismiss = useCallback(() => {
     lastRef.current.at = Date.now(); // เริ่มนับ cooldown ใหม่จากตอนปิด
     pendRef.current = { code: "", count: 0, at: 0 };
-    setUndoErr("");
     showResult(null);
     resumeCam();
   }, [showResult, resumeCam]);
@@ -979,7 +976,6 @@ export default function TicketScanPage() {
           price: data.price,
           msg: data.msg,
         };
-        setUndoErr("");
         showResult(r);
         tone(r.result === "ok", paperRef.current);
         loadHistory(); // ประวัติ + ยอดรวมจากเซิร์ฟเวอร์
@@ -994,55 +990,6 @@ export default function TicketScanPage() {
     [showResult, loadHistory],
   );
   scanRef.current = submit;
-
-  // คืนตั๋วที่ซุ้มนี้ยิงไปแล้ว หรือคืนเงินสดที่ซุ้มนี้รับ (code ขึ้นต้น CASH-): ตั๋วกลับเป็น "ยังไม่ใช้" ฝั่งผู้ใช้ / เงินสดถูกหักออกจากยอด
-  // ใช้จากหน้าผลและรายการล่าสุด
-  async function undo(code: string) {
-    if (undoBusy || busyRef.current || cashBusy) return;
-    const isCash = code.startsWith("CASH-");
-    const ask = isCash ? `คืนเงินสดรายการ ${code} ใช่ไหม?\nยอดเงินสดจะถูกหักออก` : `คืนตั๋ว ${code} ใช่ไหม?\nตั๋วจะกลับเป็นยังไม่ใช้`;
-    if (!window.confirm(ask)) return;
-    setUndoBusy(true);
-    setUndoErr("");
-    setNote("");
-    const fail = (msg: string) => {
-      setUndoErr(msg);
-      if (!resultRef.current) setNote(msg);
-    };
-    try {
-      const res = await fetch("/api/ticket/undo", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code }),
-      });
-      if (res.status === 401) {
-        setGate("locked");
-        return;
-      }
-      const data = (await res.json().catch(() => ({}))) as { result?: string; price?: number; msg?: string; error?: string };
-      if (!res.ok || data.result !== "undone") {
-        fail(data.msg ?? data.error ?? (isCash ? "คืนเงินสดไม่สำเร็จ ลองใหม่อีกครั้ง" : "คืนตั๋วไม่สำเร็จ ลองใหม่อีกครั้ง"));
-        return;
-      }
-      loadHistory(); // ประวัติ + ยอดรวมจากเซิร์ฟเวอร์
-      // ให้ยิงใบนี้ซ้ำได้ทันที
-      lastRef.current = { code: "", at: 0 };
-      pendRef.current = { code: "", count: 0, at: 0 };
-      if (resultRef.current?.code === code) {
-        showResult(null);
-        resumeCam();
-      }
-      try {
-        navigator.vibrate?.(60);
-      } catch {
-        /* ไม่รองรับการสั่น ข้ามได้ */
-      }
-    } catch {
-      fail("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง");
-    } finally {
-      setUndoBusy(false);
-    }
-  }
 
   // เปิด/ปิดแผงกรอกเงินสด
   function openCash() {
@@ -1137,7 +1084,7 @@ export default function TicketScanPage() {
     }
     if ((e.key === "c" || e.key === "C") && !typing && !e.repeat) {
       if (!booth || booth.kind === "paper") return;
-      if (busyRef.current || undoBusy || resultRef.current || cashOpenRef.current || cashDoneRef.current) return;
+      if (busyRef.current || resultRef.current || cashOpenRef.current || cashDoneRef.current) return;
       e.preventDefault();
       openCash();
     }
@@ -1496,7 +1443,6 @@ export default function TicketScanPage() {
     await fetch("/api/ticket/login", { method: "DELETE" }).catch(() => {});
     histReq.current += 1; // ทิ้งคำขอประวัติที่ค้างอยู่
     showResult(null);
-    setUndoErr("");
     setHistory([]);
     resetPaging();
     setHistLoading(false);
@@ -1757,7 +1703,7 @@ export default function TicketScanPage() {
           <button
             type="button"
             onClick={openCash}
-            disabled={busy || undoBusy}
+            disabled={busy}
             className="mt-4 min-h-14 w-full rounded-2xl bg-green-600 px-5 py-3 text-base font-bold text-white hover:bg-green-500 disabled:opacity-50"
           >
             รับเงินสด
@@ -1858,17 +1804,6 @@ export default function TicketScanPage() {
                     <p className="truncate text-xs text-white/40">{fmt(h.at)}</p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    {(h.result === "ok" || h.result === "cash") && !h.undone && (
-                      <button
-                        type="button"
-                        onClick={() => undo(h.code)}
-                        disabled={undoBusy || busy || cashBusy}
-                        aria-label={h.result === "cash" ? `คืนเงินสด ${h.code}` : `คืนตั๋ว ${h.code}`}
-                        className="min-h-9 rounded-full border border-white/40 px-3 py-1 text-xs font-bold disabled:opacity-50"
-                      >
-                        {h.result === "cash" ? "คืนเงินสด" : "คืนตั๋ว"}
-                      </button>
-                    )}
                     <span
                       className={`rounded-full px-3 py-1 text-xs font-bold ${
                         h.undone
@@ -2038,17 +1973,11 @@ export default function TicketScanPage() {
               {result.usedByName ? ` ที่ ${result.usedByName}` : ""}
             </p>
           )}
-          {undoErr && (
-            <p role="alert" className="mt-4 rounded-xl bg-black/40 px-4 py-2 text-sm font-semibold">
-              {undoErr}
-            </p>
-          )}
           <button
             type="button"
             onClick={dismiss}
             autoFocus
-            disabled={undoBusy}
-            className="mt-8 min-h-14 w-full max-w-xs rounded-full bg-white px-8 py-3 text-lg font-bold text-black disabled:opacity-60"
+            className="mt-8 min-h-14 w-full max-w-xs rounded-full bg-white px-8 py-3 text-lg font-bold text-black"
           >
             {result.result === "ok" ? "ยืนยัน" : "สแกนต่อ"}
           </button>
