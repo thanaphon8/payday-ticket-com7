@@ -425,6 +425,7 @@ export default function AdminPage() {
   const [gate, setGate] = useState<Gate>("loading");
   const [tab, setTab] = useState<Tab>("reviewing");
   const [items, setItems] = useState<Item[]>([]);
+  const [itemsLoaded, setItemsLoaded] = useState(false); // ได้ผลรายการของแถบนี้จากเซิร์ฟเวอร์แล้ว
   const [counts, setCounts] = useState<Counts>({ reviewing: 0, approved: 0, auto: 0, rejected: 0, bans: 0 });
   const [seen, setSeen] = useState<Seen>({ auto: 0, bans: 0 });
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -478,6 +479,7 @@ export default function AdminPage() {
   const boothRef = useRef("");
   const queryRef = useRef("");
   const loadSeq = useRef(0);
+  const inFlight = useRef(0); // จำนวนการโหลดที่ยังไม่จบ
   const animRef = useRef<Anim | null>(null);
   soundRef.current = sound;
   tabRef.current = tab;
@@ -490,6 +492,7 @@ export default function AdminPage() {
   }
 
   const load = useCallback(async () => {
+    inFlight.current += 1;
     try {
       const seq = ++loadSeq.current;
       const qNow = queryRef.current.trim();
@@ -550,6 +553,7 @@ export default function AdminPage() {
           next.splice(Math.min(at, next.length), 0, prev[at]);
           return next;
         });
+        setItemsLoaded(true);
       }
       setCounts(data.counts);
       if (prevReviewing.current !== null && data.counts.reviewing > prevReviewing.current && soundRef.current) beep();
@@ -613,12 +617,17 @@ export default function AdminPage() {
       }
     } catch {
       setNote("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กำลังลองใหม่");
+    } finally {
+      inFlight.current -= 1;
     }
   }, []);
 
   useEffect(() => {
     load();
-    const t = setInterval(load, POLL_MS);
+    // รอบก่อนยังโหลดไม่เสร็จ = ข้ามรอบนี้ ไม่งั้นผลของรอบก่อนถูกทิ้ง (แถบที่รายการเยอะจะไม่ขึ้นเลย)
+    const t = setInterval(() => {
+      if (inFlight.current === 0) load();
+    }, POLL_MS);
     return () => clearInterval(t);
   }, [load, tab, boothFilter]);
 
@@ -714,6 +723,7 @@ export default function AdminPage() {
   async function lock() {
     await fetch("/api/admin/login", { method: "DELETE" }).catch(() => {});
     setItems([]);
+    setItemsLoaded(false);
     setSummary(null);
     setSold(null);
     setScanSum(null);
@@ -1261,6 +1271,7 @@ export default function AdminPage() {
   function selectTab(id: Tab) {
     setTab(id);
     setItems([]);
+    setItemsLoaded(false);
     setQuery("");
     setDetailId(null);
     setConfirmId(null);
@@ -2540,7 +2551,7 @@ export default function AdminPage() {
                 )
               ) : items.length === 0 ? (
                 <div className="admin-fade-down mt-6 rounded-3xl border border-dashed border-[#b9cba6] bg-white/60 p-8 text-center text-sm text-[#4d6652] sm:text-base">
-                  {tab === "reviewing" ? "ไม่มีสลิปรอตรวจ" : "ยังไม่มีรายการ"}
+                  {!itemsLoaded ? "กำลังโหลดรายการ..." : tab === "reviewing" ? "ไม่มีสลิปรอตรวจ" : "ยังไม่มีรายการ"}
                 </div>
               ) : itemRows.length === 0 ? (
                 noMatch
