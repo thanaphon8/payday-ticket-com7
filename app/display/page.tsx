@@ -38,7 +38,7 @@ const SHAKE_DUR_MS = 1300; // เขย่าโหลนานกี่ ms
 const LOGO_SRC = "/img/com.png";
 const QR_SRC = "/img/qr.png"; // รูป QR code เข้าเว็บซื้อตั๋ว (ใส่ไฟล์ที่ public/img/qr.png)
 const END_AT = new Date("2026-12-25T13:30:00+07:00").getTime(); // นับถอยหลังถึง 13:30 น. 25 ธ.ค. 2569 (เวลาไทย)
-const END_LABEL = "ถึงวันที่ 25 ธันวาคม เวลา 13:30 น."; // ต้องตรงกับ END_AT
+const END_LABEL = "ถึงวันที่ 25 ธันวาคม"; // วันที่ต้องตรงกับ END_AT
 
 type PoolTicket = { code: string; empCode: string };
 // ตั๋วที่วาดอยู่ในโหล (ลำดับใน array = ลำดับชั้น ตัวแรกอยู่ล่างสุด)
@@ -345,7 +345,7 @@ const Countdown = memo(function Countdown() {
         </div>
       ) : (
         <p className="font-extrabold text-[#ffe27a]" style={{ fontSize: "8cqw" }}>
-          หมดเวลาแล้ว
+          เริ่มแล้วตอนนี้
         </p>
       )}
     </>
