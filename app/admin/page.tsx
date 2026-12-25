@@ -899,7 +899,7 @@ export default function AdminPage() {
     try {
       const XLSX = await import("xlsx");
       const wb = XLSX.utils.book_new();
-      const grand = scanSum ? summary.total.amount + scanSum.amount + scanSum.cashAmount : "";
+      const grand = scanSum ? summary.total.amount + scanSum.cashAmount : "";
 
       const sumRows: (string | number)[][] = [
         ["สรุปยอดขาย Payday Park"],
@@ -911,7 +911,7 @@ export default function AdminPage() {
         ["ออเดอร์ที่อนุมัติแล้ว", summary.orders, "ออเดอร์", ""],
         ["ยอดตั๋วที่ถูกยิงบาร์โค้ด (ทุกซุ้มรวมกัน)", scanSum ? scanSum.count : "", "ใบ", scanSum ? scanSum.amount : ""],
         ["ยอดเงินสดหน้างาน (ทุกซุ้มรวมกัน)", scanSum ? scanSum.cashCount : "", "ครั้ง", scanSum ? scanSum.cashAmount : ""],
-        ["ยอดเงินรวมทั้งหมด + ยอดยิงบาร์โค้ด + เงินสดหน้างาน", "", "", grand],
+        ["ยอดเงินรวมทั้งหมด + เงินสดหน้างาน", "", "", grand],
         ["ตั๋วเข้างาน (ซุ้ม)", summary.booth.count, "ใบ", summary.booth.amount],
         ["ตั๋ว Lucky Draw", summary.lucky.count, "ใบ", summary.lucky.amount],
         ["แพ็ค Lucky Draw Pre-order", summary.pack.count, "แพ็ค", summary.pack.amount],
@@ -1235,8 +1235,8 @@ export default function AdminPage() {
   // เงินสดที่ทุกซุ้มรับหน้างาน
   const cashTotal = scanData ? scanData.booths.reduce((s, b) => s + (b.cashAmount ?? 0), 0) : 0;
 
-  // หน้าสรุปยอด: ผลรวม = ยอดเงินรวมทั้งหมด (total.amount) + ยอดตั๋วที่ถูกยิงบาร์โค้ด + เงินสดหน้างาน
-  const grandTotal = (summary?.total.amount ?? 0) + (scanSum?.amount ?? 0) + (scanSum?.cashAmount ?? 0);
+  // หน้าสรุปยอด: ผลรวมบนการ์ด = ยอดเงินรวมทั้งหมด (total.amount) + เงินสดหน้างาน
+  const grandTotal = (summary?.total.amount ?? 0) + (scanSum?.cashAmount ?? 0);
 
   // รายชื่อที่กรองตามคำค้นหา (ชื่อ / รหัสพนักงาน / แผนก / เบอร์โทร / username ฯลฯ)
   const q = query.trim();
@@ -2081,9 +2081,9 @@ export default function AdminPage() {
                         tone="accent"
                       />
                       <Stat
-                        title="ยอดเงินรวมทั้งหมด + ยิงบาร์โค้ด + เงินสด"
+                        title="ยอดเงินรวมทั้งหมด + เงินสด"
                         value={scanSum ? baht(grandTotal) : "–"}
-                        sub={`ยอดเงินรวมทั้งหมด ${baht(summary.total.amount)} + ยิงบาร์โค้ด ${scanSum ? baht(scanSum.amount) : "–"} + เงินสด ${scanSum ? baht(scanSum.cashAmount) : "–"}`}
+                        sub={`ยอดเงินรวมทั้งหมด ${baht(summary.total.amount)} + เงินสด ${scanSum ? baht(scanSum.cashAmount) : "–"}`}
                         tone="dark"
                       />
                       <Stat
