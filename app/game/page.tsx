@@ -1361,7 +1361,7 @@ export default function GamePage() {
   }, [load]);
 
   useEffect(() => {
-    if (gate !== "ok") return;
+    if (gate === "locked") return;
     const t = setInterval(() => {
       if (!document.hidden) load();
     }, POLL_MS);
