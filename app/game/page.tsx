@@ -7,6 +7,7 @@ const appFont = Prompt({ subsets: ["thai", "latin"], weight: ["400", "500", "600
 
 const POLL_MS = 5000;
 const FETCH_TIMEOUT_MS = 10000;
+const SUMMARY_TIMEOUT_MS = 30000;
 const MOVE_MS = 2600;
 const FIRE_FADE_MS = 1800;
 const BASE_GOAL = 30000;
@@ -1293,14 +1294,29 @@ export default function GamePage() {
   const timers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const bests = useRef<Map<string, { amt: number; p: number }>>(new Map());
 
+  // summary อาจช้ากว่า scans จึงโหลดแยก ไม่ให้กระดานต้องรอ
+  const fetchingSummary = useRef(false);
+  const loadSummary = useCallback(async () => {
+    if (fetchingSummary.current) return;
+    fetchingSummary.current = true;
+    try {
+      const res = await fetch("/api/admin/summary", { cache: "no-store", signal: timeoutSignal(SUMMARY_TIMEOUT_MS) });
+      if (res.ok) {
+        const summary = (await res.json()) as { lucky?: { amount?: number } };
+        const n = Number(summary.lucky?.amount);
+        setLuckTotal(Number.isFinite(n) ? n : 0);
+      }
+    } catch {
+    } finally {
+      fetchingSummary.current = false;
+    }
+  }, []);
+
   const load = useCallback(async () => {
     if (fetching.current) return;
     fetching.current = true;
     try {
-      const [res, sRes] = await Promise.all([
-        fetch("/api/admin/scans", { cache: "no-store", signal: timeoutSignal(FETCH_TIMEOUT_MS) }),
-        fetch("/api/admin/summary", { cache: "no-store", signal: timeoutSignal(FETCH_TIMEOUT_MS) }).catch(() => null),
-      ]);
+      const res = await fetch("/api/admin/scans", { cache: "no-store", signal: timeoutSignal(FETCH_TIMEOUT_MS) });
       if (res.status === 401 || res.status === 403) {
         setGate("locked");
         return;
@@ -1338,23 +1354,16 @@ export default function GamePage() {
       }
       prev.current = new Map(list.map((b) => [b.id, b.amount]));
 
-      if (sRes && sRes.ok) {
-        try {
-          const summary = (await sRes.json()) as { lucky?: { amount?: number } };
-          const n = Number(summary.lucky?.amount);
-          setLuckTotal(Number.isFinite(n) ? n : 0);
-        } catch {}
-      }
-
       setBooths(list);
       setGate("ok");
       setNote("");
+      void loadSummary();
     } catch {
       setNote("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กำลังลองใหม่...");
     } finally {
       fetching.current = false;
     }
-  }, []);
+  }, [loadSummary]);
 
   useEffect(() => {
     load();
