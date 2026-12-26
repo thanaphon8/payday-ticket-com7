@@ -5,7 +5,17 @@ import { requireAdmin } from "@/lib/auth";
 import { departmentsOf, getCompany } from "../../../components/departments";
 import { branchesOf, branchFullLabel } from "../../../components/branches";
 
-const MAX_ROWS = 5000;
+const PAGE_SIZE = 20;
+
+// ค้นหา: ตัดช่องว่าง/ตัวพิมพ์ใหญ่เล็ก / พิมพ์เบอร์โทรมีขีดหรือเว้นวรรคก็เจอ (กติกาเดียวกับหน้า admin)
+const fold = (s: string) => s.toLowerCase().replace(/\s+/g, "");
+const digitsOf = (s: string) => s.replace(/\D/g, "");
+function matches(query: string, fields: unknown[]) {
+  const f = fold(query);
+  if (!f) return true;
+  const d = /^[\d\s-]+$/.test(query) ? digitsOf(query) : "";
+  return fields.some((x) => typeof x === "string" && !!x && (fold(x).includes(f) || (d !== "" && digitsOf(x).includes(d))));
+}
 
 function avatarUrlOf(u: Document) {
   if (typeof u.avatarFileId !== "string") return null;
@@ -29,40 +39,65 @@ function orgOfUser(u: Document) {
   };
 }
 
-// รายชื่อผู้ลงทะเบียนทั้งหมด (แม้ยังไม่เคยซื้อตั๋ว / ยังไม่มีออเดอร์) สำหรับแถบ "รายชื่อ" ในหน้า admin
+// รายชื่อผู้ลงทะเบียน หน้าละ PAGE_SIZE คน เรียงคนสมัครล่าสุดก่อน (แม้ยังไม่เคยซื้อตั๋ว / ยังไม่มีออเดอร์) สำหรับแถบ "รายชื่อ" ในหน้า admin
 // จำนวนตั๋วนับจากตั๋วที่ออกแล้วจริง (รายการที่อนุมัติแล้วเท่านั้น) รวมตั๋วที่ได้จากแพ็ค Pre-order
 // boothSets = ตั๋วเข้าซุ้มนับเป็นชุด (1 ชุด = 1 ใบ part "paper") / boothTickets = ตั๋วเข้าซุ้มนับเป็นใบ / lucky = Lucky Draw (ใบ)
-// คืน { total, members: [{ id, username, name, phone, empCode, company, department, avatarUrl, createdAt, boothSets, boothTickets, lucky }] }
-export async function GET() {
+// ?page=<เลขหน้า> / ?q=<คำค้นหา> = ค้นจากผู้ลงทะเบียนทั้งหมด
+// total = ผู้ลงทะเบียนทั้งหมด / found = จำนวนที่ตรงกับคำค้นหา
+// คืน { total, found, page, pageSize, members: [{ id, username, name, phone, empCode, company, department, avatarUrl, createdAt, boothSets, boothTickets, lucky }] }
+export async function GET(req: Request) {
   const guard = await requireAdmin();
   if (!guard.ok)
     return NextResponse.json({ error: guard.status === 401 ? "กรุณาเข้าสู่ระบบ" : "ไม่มีสิทธิ์" }, { status: guard.status });
 
+  const params = new URL(req.url).searchParams;
+  const search = (params.get("q") ?? "").trim().slice(0, 100);
+  const pageNo = Math.max(1, Math.floor(Number(params.get("page"))) || 1);
+
   const db = await getDb();
   const usersCol = db.collection("users");
 
-  const [total, users, rows] = await Promise.all([
-    usersCol.countDocuments({}),
-    usersCol.find({}).sort({ _id: -1 }).limit(MAX_ROWS).toArray(),
-    db
-      .collection("orders")
-      .aggregate<{ _id: { u: unknown; t: string; p: string | null }; n: number }>([
-        { $match: { ticket: { $in: ["booth", "lucky"] } } },
-        { $lookup: { from: "payments", localField: "paymentId", foreignField: "_id", as: "pay" } },
-        { $match: { "pay.status": "approved" } },
-        {
-          $group: {
-            _id: {
-              u: { $ifNull: [{ $arrayElemAt: ["$pay.userId", 0] }, "$userId"] },
-              t: "$ticket",
-              p: { $ifNull: ["$part", null] },
-            },
-            n: { $sum: 1 },
+  const total = await usersCol.countDocuments({});
+  const clampPage = (n: number) => Math.min(pageNo, Math.max(1, Math.ceil(n / PAGE_SIZE)));
+  let found = total;
+  let page = clampPage(total);
+  let users: Document[];
+  if (search) {
+    // ชื่อบริษัท/แผนกแปลงจากรหัสในโค้ด จึงต้องกรองฝั่งเซิร์ฟเวอร์หลังดึงมา
+    const all = await usersCol
+      .find({}, { projection: { username: 1, name: 1, phone: 1, empCode: 1, companyId: 1, departmentId: 1, branchId: 1, avatarFileId: 1, avatarAt: 1, createdAt: 1 } })
+      .sort({ _id: -1 })
+      .toArray();
+    const hits = all.filter((u) => {
+      const org = orgOfUser(u);
+      return matches(search, [u.name, u.username, u.phone, org.empCode, org.company, org.department]);
+    });
+    found = hits.length;
+    page = clampPage(found);
+    users = hits.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  } else {
+    users = await usersCol.find({}).sort({ _id: -1 }).skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE).toArray();
+  }
+
+  // นับตั๋วเฉพาะคนในหน้านี้
+  const rows = await db
+    .collection("orders")
+    .aggregate<{ _id: { u: unknown; t: string; p: string | null }; n: number }>([
+      { $match: { userId: { $in: users.map((u) => u._id) }, ticket: { $in: ["booth", "lucky"] } } },
+      { $lookup: { from: "payments", localField: "paymentId", foreignField: "_id", as: "pay" } },
+      { $match: { "pay.status": "approved" } },
+      {
+        $group: {
+          _id: {
+            u: { $ifNull: [{ $arrayElemAt: ["$pay.userId", 0] }, "$userId"] },
+            t: "$ticket",
+            p: { $ifNull: ["$part", null] },
           },
+          n: { $sum: 1 },
         },
-      ])
-      .toArray(),
-  ]);
+      },
+    ])
+    .toArray();
 
   const counts = new Map<string, { boothSets: number; boothTickets: number; lucky: number }>();
   for (const r of rows) {
@@ -80,6 +115,9 @@ export async function GET() {
 
   return NextResponse.json({
     total,
+    found,
+    page,
+    pageSize: PAGE_SIZE,
     members: users.map((u) => {
       const org = orgOfUser(u);
       const c = counts.get(u._id.toString());

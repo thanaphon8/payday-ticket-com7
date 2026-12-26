@@ -159,7 +159,8 @@ type Member = {
   boothTickets: number;
   lucky: number;
 };
-type MemberData = { total: number; members: Member[] };
+// total = ผู้ลงทะเบียนทั้งหมด / found = ตรงกับคำค้นหา / query = คำค้นหาของผลชุดนี้ (เติมฝั่งหน้าเว็บ)
+type MemberData = { total: number; found: number; page: number; pageSize: number; query: string; members: Member[] };
 type BanDuration = "1h" | "24h" | "7d" | "permanent";
 // โหมดลบตั๋ว: tickets = ลบเฉพาะตั๋ว (เก็บรายการโอนไว้) / all = ลบทั้งรายการ (รายการโอน + สลิป + ตั๋วทุกใบ)
 type DeleteMode = "tickets" | "all";
@@ -393,6 +394,36 @@ function Mark({ ok, label }: { ok: boolean | null; label: string }) {
   );
 }
 
+// ปุ่มเลขหน้า ‹ 1 … 4 5 6 … 20 › (แสดงหน้าแรก หน้าสุดท้าย และหน้าข้างเคียง)
+function Pager({ page, pages, onChange }: { page: number; pages: number; onChange: (p: number) => void }) {
+  if (pages <= 1) return null;
+  const nums = Array.from({ length: pages }, (_, i) => i + 1).filter((n) => n === 1 || n === pages || Math.abs(n - page) <= 1);
+  const btn = "min-h-11 min-w-11 rounded-full px-3 text-sm font-bold transition active:scale-95 disabled:opacity-40";
+  return (
+    <nav aria-label="เลือกหน้า" className="mt-5 flex flex-wrap items-center justify-center gap-1.5">
+      <button type="button" aria-label="หน้าก่อนหน้า" disabled={page <= 1} onClick={() => onChange(page - 1)} className={`${btn} bg-white`}>
+        ‹
+      </button>
+      {nums.map((n, i) => (
+        <span key={n} className="flex items-center gap-1.5">
+          {i > 0 && n - nums[i - 1] > 1 && <span className="text-[#6b7f6f]">…</span>}
+          <button
+            type="button"
+            aria-current={n === page ? "page" : undefined}
+            onClick={() => onChange(n)}
+            className={`${btn} ${n === page ? "bg-[#14402c] text-white" : "bg-white text-[#4d6652]"}`}
+          >
+            {n}
+          </button>
+        </span>
+      ))}
+      <button type="button" aria-label="หน้าถัดไป" disabled={page >= pages} onClick={() => onChange(page + 1)} className={`${btn} bg-white`}>
+        ›
+      </button>
+    </nav>
+  );
+}
+
 // การ์ดตัวเลขในหน้าสรุป
 function Stat({
   title,
@@ -426,6 +457,9 @@ export default function AdminPage() {
   const [tab, setTab] = useState<Tab>("reviewing");
   const [items, setItems] = useState<Item[]>([]);
   const [itemsLoaded, setItemsLoaded] = useState(false); // ได้ผลรายการของแถบนี้จากเซิร์ฟเวอร์แล้ว
+  const [itemsQuery, setItemsQuery] = useState(""); // คำค้นหาของผลรายการที่แสดงอยู่
+  const [page, setPage] = useState(1); // หน้าที่เปิดอยู่ (แถบอนุมัติแล้ว / อัตโนมัติ / รายชื่อ)
+  const [itemsPages, setItemsPages] = useState({ total: 0, pageSize: 20 }); // จำนวนรายการทั้งหมดของแถบที่แบ่งหน้า
   const [counts, setCounts] = useState<Counts>({ reviewing: 0, approved: 0, auto: 0, rejected: 0, bans: 0 });
   const [seen, setSeen] = useState<Seen>({ auto: 0, bans: 0 });
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -478,6 +512,7 @@ export default function AdminPage() {
   const tabRef = useRef<Tab>("reviewing");
   const boothRef = useRef("");
   const queryRef = useRef("");
+  const pageRef = useRef(1);
   const loadSeq = useRef(0);
   const inFlight = useRef(0); // จำนวนการโหลดที่ยังไม่จบ
   const animRef = useRef<Anim | null>(null);
@@ -485,6 +520,7 @@ export default function AdminPage() {
   tabRef.current = tab;
   boothRef.current = boothFilter;
   queryRef.current = query;
+  pageRef.current = page;
 
   function updateAnim(next: Anim | null) {
     animRef.current = next;
@@ -511,6 +547,10 @@ export default function AdminPage() {
         current === "members"
           ? "reviewing"
           : current;
+      const pageNow = pageRef.current;
+      const paged = current === "approved" || current === "auto";
+      const memberQs = new URLSearchParams({ page: String(pageNow) });
+      if (qNow) memberQs.set("q", qNow);
       // ตอนค้นหา: ให้เซิร์ฟเวอร์ค้นจากข้อมูลทั้งหมด (ไม่ติดลิมิตจำนวนรายการล่าสุด)
       const scanParams = new URLSearchParams();
       if (boothRef.current) scanParams.set("booth", boothRef.current);
@@ -527,10 +567,10 @@ export default function AdminPage() {
               : current === "spin"
                 ? "/api/admin/spin-winners"
                 : current === "members"
-                  ? "/api/admin/members"
+                  ? `/api/admin/members?${memberQs}`
                   : null;
       const [res, extraRes] = await Promise.all([
-        fetch(`/api/admin/payments?status=${listStatus}${qNow && !special ? "&all=1" : ""}`, { cache: "no-store" }),
+        fetch(`/api/admin/payments?status=${listStatus}${qNow && !special ? `&q=${encodeURIComponent(qNow)}` : ""}${paged ? `&page=${pageNow}` : ""}`, { cache: "no-store" }),
         extraUrl ? fetch(extraUrl, { cache: "no-store" }) : Promise.resolve(null),
       ]);
       if (seq !== loadSeq.current) return; // มีการโหลดรอบใหม่ (เช่น พิมพ์ค้นหาต่อ) ทิ้งผลรอบเก่า
@@ -539,7 +579,7 @@ export default function AdminPage() {
         return setGate("locked");
       }
       if (!res.ok) return setNote("โหลดข้อมูลไม่ได้ กำลังลองใหม่");
-      const data = (await res.json()) as { counts: Counts; payments: Item[] };
+      const data = (await res.json()) as { counts: Counts; payments: Item[]; total?: number; page?: number; pageSize?: number };
       setGate("ok");
       setNote("");
       if (!special) {
@@ -554,6 +594,10 @@ export default function AdminPage() {
           return next;
         });
         setItemsLoaded(true);
+        setItemsQuery(qNow);
+        setItemsPages({ total: data.total ?? 0, pageSize: data.pageSize ?? 20 });
+        // หน้าที่ขอเกินหน้าสุดท้าย (เช่น ลบรายการจนหน้าหาย) เซิร์ฟเวอร์ส่งหน้าสุดท้ายมาแทน
+        if (data.page && data.page !== pageNow) setPage(data.page);
       }
       setCounts(data.counts);
       if (prevReviewing.current !== null && data.counts.reviewing > prevReviewing.current && soundRef.current) beep();
@@ -610,7 +654,9 @@ export default function AdminPage() {
         } else if (current === "spin") {
           setSpinList(((await extraRes.json()) as { winners: SpinWinner[] }).winners);
         } else if (current === "members") {
-          setMemberData((await extraRes.json()) as MemberData);
+          const d = (await extraRes.json()) as MemberData;
+          setMemberData({ ...d, query: qNow });
+          if (d.page !== pageNow) setPage(d.page);
         } else {
           setBanList(((await extraRes.json()) as { bans: BanRow[] }).bans);
         }
@@ -629,7 +675,7 @@ export default function AdminPage() {
       if (inFlight.current === 0) load();
     }, POLL_MS);
     return () => clearInterval(t);
-  }, [load, tab, boothFilter]);
+  }, [load, tab, boothFilter, page]);
 
   // พิมพ์ค้นหา: หยุดพิมพ์สั้น ๆ แล้วโหลดใหม่จากเซิร์ฟเวอร์ (ดึงครบทุกรายการ ไม่ติดลิมิต)
   useEffect(() => {
@@ -733,6 +779,7 @@ export default function AdminPage() {
     setBanList(null);
     setSpinList(null);
     setMemberData(null);
+    setPage(1);
     setQuery("");
     setBoothFilter("");
     setCounts({ reviewing: 0, approved: 0, auto: 0, rejected: 0, bans: 0 });
@@ -1253,9 +1300,6 @@ export default function AdminPage() {
   const spinRows = spinList
     ? spinList.filter((w) => matches(q, [w.name, w.phone, w.empCode, w.company, w.department, w.code]))
     : null;
-  const memberRows = memberData
-    ? memberData.members.filter((m) => matches(q, [m.name, m.username, m.phone, m.empCode, m.company, m.department]))
-    : null;
 
   // จุดแดงบนเมนู: รอตรวจ = ยังมีรายการค้างอยู่ / อัตโนมัติ + ถูกแบน = มีรายการใหม่เข้ามาหลังจากที่เปิดดูล่าสุด (ไม่นับตอนเปิดดูเมนูนั้นอยู่)
   const dotFor = (id: Tab): boolean =>
@@ -1272,6 +1316,8 @@ export default function AdminPage() {
     setTab(id);
     setItems([]);
     setItemsLoaded(false);
+    setMemberData(null);
+    setPage(1);
     setQuery("");
     setDetailId(null);
     setConfirmId(null);
@@ -1285,6 +1331,19 @@ export default function AdminPage() {
     closeReset();
     setResetMsg("");
     setMenuOpen(false);
+  }
+
+  function goPage(n: number) {
+    setPage(n);
+    setItems([]);
+    setItemsLoaded(false);
+    setMemberData(null);
+    setDetailId(null);
+    setEditId(null);
+    setEditFile(null);
+    setEditMsg("");
+    setDelConfirm(null);
+    window.scrollTo({ top: 0 });
   }
 
   // ปุ่มเมนูรายการ (แถบด้านข้างบนคอมพิวเตอร์ / เมนูเต็มจอบนมือถือ)
@@ -1366,7 +1425,10 @@ export default function AdminPage() {
         <input
           type="text"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setPage(1);
+          }}
           placeholder="ค้นหา ชื่อ / รหัสพนักงาน / แผนก / เบอร์โทร"
           aria-label="ค้นหารายชื่อ"
           autoComplete="off"
@@ -1376,7 +1438,10 @@ export default function AdminPage() {
         {query && (
           <button
             type="button"
-            onClick={() => setQuery("")}
+            onClick={() => {
+              setQuery("");
+              setPage(1);
+            }}
             aria-label="ล้างคำค้นหา"
             className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-lg font-bold text-[#6b7f6f] transition hover:bg-[#e3ecd6] active:scale-90"
           >
@@ -2236,24 +2301,24 @@ export default function AdminPage() {
                   </section>
                 )
               ) : tab === "members" ? (
-                !memberRows ? (
+                !memberData || (memberData.members.length === 0 && memberData.query !== q) ? (
                   <div className="mt-6 rounded-3xl border border-dashed border-[#b9cba6] bg-white/60 p-8 text-center text-sm text-[#4d6652] sm:text-base">
                     กำลังโหลดรายชื่อผู้ลงทะเบียน...
                   </div>
-                ) : memberData && memberData.members.length === 0 ? (
+                ) : memberData.total === 0 ? (
                   <div className="admin-fade-down mt-6 rounded-3xl border border-dashed border-[#b9cba6] bg-white/60 p-8 text-center text-sm text-[#4d6652] sm:text-base">
                     ยังไม่มีผู้ลงทะเบียน
                   </div>
-                ) : memberRows.length === 0 ? (
+                ) : memberData.members.length === 0 ? (
                   noMatch
                 ) : (
                   <section className="mt-5 sm:mt-6">
                     <p className="text-xs font-semibold text-[#4d6652] sm:text-sm">
-                      ผู้ลงทะเบียนทั้งหมด {num(memberData?.total ?? 0)} คน
-                      {searching ? ` · พบ ${num(memberRows.length)} คน` : ""}
+                      ผู้ลงทะเบียนทั้งหมด {num(memberData.total)} คน
+                      {searching ? ` · พบ ${num(memberData.found)} คน` : ""}
                     </p>
                     <ul className="mt-3 divide-y divide-[#e3ecd6] overflow-hidden rounded-3xl border border-[#e3ecd6] bg-white">
-                      {memberRows.map((m) => (
+                      {memberData.members.map((m) => (
                         <li
                           key={m.id}
                           className="flex min-w-0 items-center gap-3 px-3 py-3 transition-colors hover:bg-[#f8fbf3] sm:gap-4 sm:px-4"
@@ -2298,12 +2363,8 @@ export default function AdminPage() {
                         </li>
                       ))}
                     </ul>
-                    <p className="mt-3 text-[11px] text-[#6b7f6f] sm:text-xs">
-                      {memberData && memberData.total > memberData.members.length
-                        ? `แสดง ${num(memberData.members.length)} คนล่าสุด · `
-                        : ""}
-                      รีเฟรชอัตโนมัติทุก 10 วินาที
-                    </p>
+                    <Pager page={page} pages={Math.ceil(memberData.found / memberData.pageSize)} onChange={goPage} />
+                    <p className="mt-3 text-[11px] text-[#6b7f6f] sm:text-xs">รีเฟรชอัตโนมัติทุก 10 วินาที</p>
                   </section>
                 )
               ) : tab === "spin" ? (
@@ -2549,18 +2610,31 @@ export default function AdminPage() {
                     )}
                   </ul>
                 )
-              ) : items.length === 0 ? (
-                <div className="admin-fade-down mt-6 rounded-3xl border border-dashed border-[#b9cba6] bg-white/60 p-8 text-center text-sm text-[#4d6652] sm:text-base">
-                  {!itemsLoaded ? "กำลังโหลดรายการ..." : tab === "reviewing" ? "ไม่มีสลิปรอตรวจ" : "ยังไม่มีรายการ"}
-                </div>
               ) : itemRows.length === 0 ? (
-                noMatch
+                itemsLoaded && searching && itemsQuery === q ? (
+                  noMatch
+                ) : (
+                  <div className="admin-fade-down mt-6 rounded-3xl border border-dashed border-[#b9cba6] bg-white/60 p-8 text-center text-sm text-[#4d6652] sm:text-base">
+                    {!itemsLoaded
+                      ? "กำลังโหลดรายการ..."
+                      : itemsQuery !== q
+                        ? searching
+                          ? "กำลังค้นหา..."
+                          : "กำลังโหลดรายการ..."
+                        : tab === "reviewing"
+                          ? "ไม่มีสลิปรอตรวจ"
+                          : "ยังไม่มีรายการ"}
+                  </div>
+                )
               ) : (
                 <ul className="mt-5 space-y-4 sm:mt-6">
                   {itemRows.map((p) =>
                     renderPayment(p, tab === "reviewing" ? renderActions(p, p.slip?.check?.ok === true) : null),
                   )}
                 </ul>
+              )}
+              {(tab === "approved" || tab === "auto") && itemsLoaded && (
+                <Pager page={page} pages={Math.ceil(itemsPages.total / itemsPages.pageSize)} onChange={goPage} />
               )}
             </main>
           </div>

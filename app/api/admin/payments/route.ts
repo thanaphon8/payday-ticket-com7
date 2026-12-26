@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ObjectId, type Document } from "mongodb";
+import { ObjectId, type Document, type Sort } from "mongodb";
 import { getDb } from "@/lib/mongodb";
 import { requireAdmin } from "@/lib/auth";
 import { expireStale, type PaymentTicket } from "@/lib/tickets";
@@ -9,6 +9,7 @@ import { branchesOf, branchFullLabel } from "../../../components/branches";
 
 const LISTABLE = ["reviewing", "approved", "auto", "rejected"] as const;
 const LIST_LIMIT = 300; // ค้นหาฝั่งหน้าเว็บ จึงส่งมาเยอะขึ้นเพื่อให้ค้นเจอ (ส่งออก Excel ใช้ ?all=1 เพื่อดึงทั้งหมด)
+const PAGE_SIZE = 20; // จำนวนรายการต่อหน้าเมื่อส่ง ?page= (แถบอนุมัติแล้ว / อัตโนมัติ)
 
 // เคยถูกปฏิเสธ (ไม่ว่าตอนนี้สถานะอะไร) = status rejected หรือมี rejectCount / rejectReason
 const EVER_REJECTED = {
@@ -57,8 +58,21 @@ function orgOfUser(u: Document | undefined) {
   };
 }
 
+// ค้นหา: ตัดช่องว่าง/ตัวพิมพ์ใหญ่เล็ก / พิมพ์เบอร์โทรมีขีดหรือเว้นวรรคก็เจอ (กติกาเดียวกับหน้า admin)
+const fold = (s: string) => s.toLowerCase().replace(/\s+/g, "");
+const digitsOf = (s: string) => s.replace(/\D/g, "");
+function matches(query: string, fields: (string | null | undefined)[]) {
+  const f = fold(query);
+  if (!f) return true;
+  const d = /^[\d\s-]+$/.test(query) ? digitsOf(query) : "";
+  return fields.some((x) => !!x && (fold(x).includes(f) || (d !== "" && digitsOf(x).includes(d))));
+}
+
 // รายการสำหรับหน้า admin: ?status=reviewing (ค่าเริ่มต้น) | approved | auto | rejected
 // ?all=1 = ดึงทุกรายการ ไม่จำกัดจำนวน (ใช้ตอนส่งออก Excel) ถ้าไม่ใส่ = ล่าสุด LIST_LIMIT รายการ
+// ?q=<คำค้นหา> = ค้นจากทุกรายการของสถานะนั้น (ไม่ติดลิมิต) แล้วส่งกลับเฉพาะรายการที่ตรง
+//   กรองจากข้อมูลเฉพาะช่องที่ใช้ค้นก่อน แล้วค่อยดึงรายการเต็ม + สลีปเฉพาะรายการที่จะส่งกลับ
+// ?page=<เลขหน้า> = แบ่งหน้าละ PAGE_SIZE รายการ (ใช้คู่กับ q ได้) คืน total / page / pageSize เพิ่มด้วย
 // auto = อนุมัติแล้วโดยระบบอัตโนมัติ (reviewedBy = "auto") ซึ่งยังนับรวมอยู่ใน approved ด้วย
 // rejected = ทุกรายการที่เคยถูกปฏิเสธ (แม้ผู้ซื้อส่งสลีปใหม่แล้วก็ยังอยู่ในแถบนี้)
 // คืน { counts: { reviewing, approved, auto, rejected, bans }, payments: [...] }
@@ -73,7 +87,9 @@ export async function GET(req: Request) {
 
   const params = new URL(req.url).searchParams;
   const q = params.get("status") ?? "reviewing";
+  const search = (params.get("q") ?? "").trim().slice(0, 100);
   const all = params.get("all") === "1";
+  const pageNo = params.has("page") && params.get("all") !== "1" ? Math.max(1, Math.floor(Number(params.get("page"))) || 1) : 0;
   const status = (LISTABLE as readonly string[]).includes(q) ? q : "reviewing";
   const filter =
     status === "auto"
@@ -87,16 +103,53 @@ export async function GET(req: Request) {
   const payments = db.collection("payments");
 
   // รอตรวจ: เก่าสุดก่อน (ตรวจตามคิว) / ประวัติ: ใหม่สุดก่อน
-  const cursor = payments.find(filter).sort(status === "reviewing" ? { slipAt: 1 } : { createdAt: -1 });
+  const order: Sort = status === "reviewing" ? { slipAt: 1, _id: 1 } : { createdAt: -1, _id: -1 };
 
-  const [reviewing, approved, auto, rejected, bans, docs] = await Promise.all([
+  const [reviewing, approved, auto, rejected, bans] = await Promise.all([
     payments.countDocuments({ status: "reviewing" }),
     payments.countDocuments({ status: "approved" }),
     payments.countDocuments({ status: "approved", reviewedBy: "auto" }),
     payments.countDocuments(EVER_REJECTED),
     db.collection("users").countDocuments({ bannedUntil: { $gt: new Date().toISOString() } }),
-    (all ? cursor : cursor.limit(LIST_LIMIT)).toArray(),
   ]);
+
+  const clampPage = (total: number) => Math.min(pageNo, Math.max(1, Math.ceil(total / PAGE_SIZE)));
+  const statusTotal = { reviewing, approved, auto, rejected }[status as (typeof LISTABLE)[number]];
+  let total: number = statusTotal;
+  let docs: Document[];
+  if (search) {
+    const light = await payments
+      .find(filter, { projection: { name: 1, phone: 1, ref: 1, empCode: 1, userId: 1 } })
+      .sort(order)
+      .toArray();
+    const ownerIds = new Map<string, ObjectId>();
+    for (const d of light) if (d.userId instanceof ObjectId) ownerIds.set(d.userId.toString(), d.userId);
+    const owners = await db
+      .collection("users")
+      .find(
+        { _id: { $in: Array.from(ownerIds.values()) } },
+        { projection: { username: 1, empCode: 1, companyId: 1, departmentId: 1, branchId: 1 } },
+      )
+      .toArray();
+    const ownerById = new Map(owners.map((u) => [u._id.toString(), u]));
+    const hits = light.filter((d) => {
+      const u = d.userId instanceof ObjectId ? ownerById.get(d.userId.toString()) : undefined;
+      const org = orgOfUser(u);
+      return matches(search, [d.name, u?.username, d.phone, org.empCode ?? d.empCode, org.company, org.department, d.ref]);
+    });
+    total = hits.length;
+    const start = pageNo ? (clampPage(total) - 1) * PAGE_SIZE : 0;
+    const shown = pageNo ? hits.slice(start, start + PAGE_SIZE) : hits;
+    docs = await payments
+      .find({ _id: { $in: shown.map((d) => d._id) } })
+      .sort(order)
+      .toArray();
+  } else {
+    const cursor = payments.find(filter).sort(order);
+    if (pageNo) cursor.skip((clampPage(total) - 1) * PAGE_SIZE).limit(PAGE_SIZE);
+    else if (!all) cursor.limit(LIST_LIMIT);
+    docs = await cursor.toArray();
+  }
 
   const slipIds = docs.map((d) => d.slipId).filter((x): x is ObjectId => x instanceof ObjectId);
   const slipDocs = slipIds.length ? await db.collection("slips").find({ _id: { $in: slipIds } }).toArray() : [];
@@ -163,5 +216,8 @@ export async function GET(req: Request) {
     };
   });
 
-  return NextResponse.json({ counts: { reviewing, approved, auto, rejected, bans }, payments: list });
+  const counts = { reviewing, approved, auto, rejected, bans };
+  if (!pageNo) return NextResponse.json({ counts, payments: list });
+
+  return NextResponse.json({ counts, payments: list, total, page: clampPage(total), pageSize: PAGE_SIZE });
 }
